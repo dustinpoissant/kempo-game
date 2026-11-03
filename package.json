@@ -37,9 +37,9 @@
     "drizzle-orm": "^0.45.2"
   },
   "peerDependencies": {
-    "kempo": ">=4.9.7",
+    "kempo": ">=4.10.2",
     "kempo-server": ">=3.5.0",
-    "kempo-ui": ">=0.4.53"
+    "kempo-ui": ">=1.0.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.9",
