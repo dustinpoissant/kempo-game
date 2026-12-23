@@ -1,5 +1,7 @@
 import Tracker from './Tracker.js';
 
+export const OBSERVER = 'observer';
+
 /*
   One game while it is running: its state, its fast-changing `live` data, who is in it and who is
   connected, and the module that holds its rules.
@@ -8,11 +10,20 @@ import Tracker from './Tracker.js';
   runs it (the Manager) hands in `deps`, which is how it publishes a patch or sends to one connection,
   and calls it when something happens. That is what lets it be exercised with no server at all.
 
-  Three documents are kept and synced to every player:
+  Three documents are kept and synced to everyone in the game, players and observers alike:
 
     state    what is saved. Changes make the game dirty, and a dirty game is written on the next save.
     live     what changes many times a second (positions, cursors). Never written by the sync path.
     players  who is in the game: name, role and whether they are online. Managed here, read-only to the game.
+
+  A fourth document is synced to **one** person: each player's own `data` (a hand of cards, a secret word). It is
+  saved with the game like `state`, is in its owner's snapshot and nobody else's, and its changes are sent only to
+  the connections of that player, never on the channel. It has a version of its own (`pv`) so the owner's browser
+  can tell a patch it missed, the way it does for the three above.
+
+  People who joined to watch (role `observer`) are members too, so they are in the roster, are authorized on the
+  channel and have a presence, but they take no seat, hold no `data`, are never shown to the rules as a player and
+  cannot send input.
 
   A game's module reads and writes `state` and `live` through `session`, as it would any object. The
   tracker turns those writes into change lists and one batched patch goes out per tick.
@@ -27,6 +38,7 @@ export default class LiveGame {
   #revision = 0;
   #savedRevision = 0;
   #flushQueued = false;
+  #privateDirty = new Set();
 
   // Owned by the Manager: its timers and the state of the save and shutdown in progress
   runtime = {};
@@ -72,8 +84,9 @@ export default class LiveGame {
       get settings(){ return structuredClone(self.#settings); },
       get state(){ return self.#state.root; },
       get live(){ return self.#live.root; },
-      get players(){ return [...self.#members.values()].map(self.#view); },
-      player: userId => (self.#members.has(userId) ? self.#view(self.#members.get(userId)) : null),
+      get players(){ return [...self.#members.values()].filter(self.#isPlayer).map(self.#view); },
+      get observers(){ return [...self.#members.values()].filter(member => !self.#isPlayer(member)).map(self.#view); },
+      player: userId => (self.#members.get(userId) && self.#isPlayer(self.#members.get(userId)) ? self.#view(self.#members.get(userId)) : null),
       setState: value => self.#state.replace(value),
       setLive: value => self.#live.replace(value),
       markDirty: () => { self.#revision++; },
@@ -82,30 +95,41 @@ export default class LiveGame {
     });
   };
 
-  #view = (member) => ({
-    id: member.userId,
-    name: member.name,
-    role: member.role,
-    online: member.connections.size > 0,
-    data: member.data.root,
-  });
+  #isPlayer = member => member.role !== OBSERVER;
+
+  /* A player has `data`, an observer has none and is frozen so the rules cannot hang anything on them */
+  #view = (member) => {
+    const view = { id: member.userId, name: member.name, role: member.role, online: member.connections.size > 0 };
+    if(this.#isPlayer(member)){
+      view.data = member.data.root;
+      return view;
+    }
+    return Object.freeze(view);
+  };
 
   /*
     Members
   */
 
-  get size(){ return this.#members.size; }
-  get onlineCount(){ return [...this.#members.values()].filter(member => member.connections.size > 0).length; }
+  // Players only: an observer takes no seat, and a game with only observers connected is still empty for idling and ticking
+  get playerCount(){ return [...this.#members.values()].filter(this.#isPlayer).length; }
+  get observerCount(){ return this.#members.size - this.playerCount; }
+  get onlineCount(){ return [...this.#members.values()].filter(member => this.#isPlayer(member) && member.connections.size > 0).length; }
   isMember = userId => this.#members.has(userId);
   member = userId => this.#members.get(userId) || null;
   members = () => [...this.#members.values()];
   connectionsOf = userId => [...(this.#members.get(userId)?.connections || [])];
 
   #addMember = ({ userId, name, role, data }) => {
+    const observer = role === OBSERVER;
     this.#members.set(userId, {
       userId, name, role,
       connections: new Set(),
-      data: new Tracker(structuredClone(data || {}), { onChange: () => { this.#revision++; } }),
+      // An observer has no data. A player's is saved with the game, and what changes in it goes to that player alone (see flush)
+      data: observer ? null : new Tracker(structuredClone(data || {}), {
+        onChange: () => { this.#revision++; this.#privateDirty.add(userId); this.#queueFlush(); },
+      }),
+      pv: 0,
     });
     this.#roster.root[userId] = { name, role, online: false };
   };
@@ -119,15 +143,29 @@ export default class LiveGame {
     const keep = new Set(rows.map(row => row.userId));
     const dropped = [];
 
-    for(const [userId, member] of this.#members){
-      if(keep.has(userId)) continue;
-      dropped.push({ userId, connections: [...member.connections] });
+    const drop = (userId, member, reason) => {
+      dropped.push({ userId, connections: [...member.connections], reason });
       this.#members.delete(userId);
+      this.#privateDirty.delete(userId);
       delete this.#roster.root[userId];
+    };
+
+    for(const [userId, member] of this.#members){
+      if(!keep.has(userId)) drop(userId, member, 'You are no longer in this game');
     }
 
     for(const row of rows){
-      const existing = this.#members.get(row.userId);
+      let existing = this.#members.get(row.userId);
+      /*
+        Someone who was watching and is now a player, or the other way round (a guest who was watching logs in as a
+        player of the same game, say), is a different kind of member: a player has data and an observer has none. They
+        are dropped and added fresh, and their connections close so the browser reconnects and is given the right
+        snapshot.
+      */
+      if(existing && (existing.role === OBSERVER) !== (row.role === OBSERVER)){
+        drop(row.userId, existing, 'Your place in this game changed');
+        existing = undefined;
+      }
       if(!existing){
         this.#addMember(row);
         continue;
@@ -157,7 +195,8 @@ export default class LiveGame {
     if(!first) return { first };
 
     this.#roster.root[userId].online = true;
-    await this.#call('onConnect', { session: this.api, player: this.#view(member) });
+    // The rules' connection callbacks are about players. An observer is in the roster and nothing else
+    if(this.#isPlayer(member)) await this.#call('onConnect', { session: this.api, player: this.#view(member) });
     return { first };
   };
 
@@ -169,7 +208,7 @@ export default class LiveGame {
     if(!last) return { last };
 
     this.#roster.root[userId].online = false;
-    await this.#call('onDisconnect', { session: this.api, player: this.#view(member) });
+    if(this.#isPlayer(member)) await this.#call('onDisconnect', { session: this.api, player: this.#view(member) });
     return { last };
   };
 
@@ -187,9 +226,11 @@ export default class LiveGame {
   input = async ({ userId, input }) => {
     const member = this.#members.get(userId);
     if(!member) throw { code: 403, msg: 'You are not a player in this game' };
+    // Before anything else, and before the rules ever hear of it: an observer has no say in the game
+    if(!this.#isPlayer(member)) throw { code: 403, msg: 'Observers cannot play' };
     if(typeof this.module.onInput !== 'function') throw { code: 405, msg: 'This game does not accept input' };
-    if(this.#members.size < this.type.minPlayers){
-      throw { code: 409, msg: `Waiting for more players (${this.#members.size} of ${this.type.minPlayers})` };
+    if(this.playerCount < this.type.minPlayers){
+      throw { code: 409, msg: `Waiting for more players (${this.playerCount} of ${this.type.minPlayers})` };
     }
 
     const result = await this.module.onInput({ session: this.api, player: this.#view(member), input });
@@ -240,11 +281,39 @@ export default class LiveGame {
       patch[key] = changes;
       any = true;
     }
-    if(!any) return null;
 
-    patch.v = ++this.seq;
-    this.#deps.publish(this.channel, patch);
-    return patch;
+    if(any){
+      patch.v = ++this.seq;
+      this.#deps.publish(this.channel, patch);
+    }
+    this.#flushPrivate();
+    return any ? patch : null;
+  };
+
+  /*
+    What changed in each player's own data goes to that player's connections and to no one else: never on the channel,
+    which everyone in the game, observers included, is subscribed to. The connections asked for are the ones the realtime
+    hub says are subscribed to this game's channel right now, so a second tab is included and a connection that has not
+    subscribed yet is not (it will be handed the data in its snapshot instead). `pv` counts these patches per player, so
+    their browser notices one it missed and fetches a snapshot, exactly as it does for the shared documents.
+  */
+  #flushPrivate = () => {
+    if(!this.#privateDirty.size) return;
+    const dirty = [...this.#privateDirty];
+    this.#privateDirty.clear();
+    const subscribers = this.#deps.subscribers(this.channel);
+
+    for(const userId of dirty){
+      const member = this.#members.get(userId);
+      if(!member?.data) continue;
+      const changes = member.data.drain();
+      if(!changes.length) continue;
+
+      const frame = { game: this.id, t: 'private', pv: ++member.pv, changes };
+      for(const subscriber of subscribers){
+        if(subscriber.userId === userId) this.#deps.private(this.channel, subscriber.connectionId, frame);
+      }
+    }
   };
 
   /*
@@ -265,11 +334,19 @@ export default class LiveGame {
         settings: structuredClone(this.#settings),
         minPlayers: this.type.minPlayers,
         maxPlayers: this.type.maxPlayers,
+        maxObservers: this.type.maxObservers,
       },
       state: this.#state.snapshot(),
       live: this.#live.snapshot(),
       players: this.#roster.snapshot(),
+      ...this.#privatePart(userId),
     };
+  };
+
+  /* The asker's own data and its version. An observer, or anyone who is not in the game, is given neither, not even an empty document. */
+  #privatePart = (userId) => {
+    const member = this.#members.get(userId);
+    return member?.data ? { private: member.data.snapshot(), pv: member.pv } : {};
   };
 
   /*
@@ -282,7 +359,7 @@ export default class LiveGame {
   savePayload = () => ({
     revision: this.#revision,
     state: this.#state.snapshot(),
-    players: [...this.#members.values()].map(member => ({ userId: member.userId, data: member.data.snapshot() })),
+    players: [...this.#members.values()].filter(this.#isPlayer).map(member => ({ userId: member.userId, data: member.data.snapshot() })),
   });
 
   markSaved = ({ revision, stateVersion }) => {

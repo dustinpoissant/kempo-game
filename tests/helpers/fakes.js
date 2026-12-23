@@ -51,9 +51,10 @@ export const fakeRealtime = () => {
   const direct = [];
   const closed = [];
   const removed = [];
+  const subscribers = [];
 
   return {
-    channels, published, direct, closed, removed,
+    channels, published, direct, closed, removed, subscribers,
 
     registerChannel: (options) => {
       const channel = `${options.owner}:${options.name}`;
@@ -74,6 +75,13 @@ export const fakeRealtime = () => {
       direct.push({ connectionId, data });
       return [null, { delivered: true }];
     },
+    // What the hub knows: who is subscribed to a channel right now. A test subscribes a connection the way a browser would.
+    subscribe: (channel, userId, connectionId) => { subscribers.push({ channel, userId, connectionId }); },
+    unsubscribe: (channel, connectionId) => {
+      const at = subscribers.findIndex(entry => entry.channel === channel && entry.connectionId === connectionId);
+      if(at >= 0) subscribers.splice(at, 1);
+    },
+    listSubscribers: ({ channel }) => [null, { channel, subscribers: subscribers.filter(entry => entry.channel === channel).map(({ connectionId, userId }) => ({ connectionId, userId, userName: userId })) }],
     closeConnection: ({ connectionId, code, reason }) => {
       closed.push({ connectionId, code, reason });
       return [null, { closed: true }];

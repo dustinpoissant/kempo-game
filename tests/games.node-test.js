@@ -35,7 +35,7 @@ const suite = () => ({
   'the types a game extension declares are found, and one that cannot be honoured is left out': async ({ pass }) => {
     const types = await listTypes();
     const ids = types.map(type => type.id).sort();
-    expect(ids.join() === [`${FIXTURE}:click-race`, `${FIXTURE}:crowd`, `${FIXTURE}:turns`, `${FIXTURE}:plain`].sort().join(), `expected the four valid types, got ${ids}`);
+    expect(ids.join() === [`${FIXTURE}:click-race`, `${FIXTURE}:crowd`, `${FIXTURE}:turns`, `${FIXTURE}:plain`, `${FIXTURE}:watched`, `${FIXTURE}:watched-tick`].sort().join(), `expected the six valid types, got ${ids}`);
     expect(!ids.includes(`${FIXTURE}:broken`), 'a type whose module leaves the package must be left out, not half-working');
 
     const race = await getType(RACE);

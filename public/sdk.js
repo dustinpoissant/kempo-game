@@ -69,8 +69,12 @@ export const deleteGame = gameId => request(`/games/${enc(gameId)}`, { method: '
 
 export const invitePlayer = (gameId, { userId, email }) => request(`/games/${enc(gameId)}/invites`, json('POST', { userId, email }));
 export const acceptInvite = gameId => request(`/games/${enc(gameId)}/accept`, json('POST'));
-/* Joins the game with this code, if it has room. Resolves with { game, player, joined }; `game.type` and `game.id` say where to go next. */
-export const joinByCode = code => request('/join', json('POST', { code }));
+/*
+  Joins the game with this code, if it has room. Resolves with { game, player, joined }; `game.type` and `game.id` say where to go next.
+  `{ observe: true }` joins to watch instead: no seat is needed (a full game can be watched), the type has to allow observers and have
+  room for one, and the place is `player.role === 'observer'`, which receives the shared documents, has no private data and cannot send input.
+*/
+export const joinByCode = (code, { observe = false } = {}) => request('/join', json('POST', observe === true ? { code, observe: true } : { code }));
 export const declineInvite = gameId => request(`/games/${enc(gameId)}/decline`, json('POST'));
 export const leaveGame = gameId => request(`/games/${enc(gameId)}/leave`, json('POST'));
 export const removePlayer = (gameId, userId) => request(`/games/${enc(gameId)}/players/${enc(userId)}`, { method: 'DELETE' });

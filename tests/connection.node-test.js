@@ -70,11 +70,11 @@ const fakeRealtime = () => {
   };
 };
 
-const open = async (options = {}) => {
+const open = async (options = {}, first = snapshot()) => {
   const realtime = fakeRealtime();
   const connection = new GameConnection({ realtime, gameId: GAME, channel: CHANNEL, ...options });
   realtime.grant();
-  realtime.syncs()[0].reply(snapshot());
+  realtime.syncs()[0].reply(first);
   await connection.ready;
   return { connection, realtime };
 };
@@ -297,6 +297,93 @@ export default {
     pass('settings and listeners');
   },
 
+  'a player\'s own data arrives in the snapshot and in direct patches with a version of its own, and a listener hears each': async ({ pass }) => {
+    const realtime = fakeRealtime();
+    const connection = new GameConnection({ realtime, gameId: GAME, channel: CHANNEL });
+    expect(same(connection.private, {}) && connection.pv === -1, 'before the snapshot there is nothing');
+    const heard = [];
+    connection.onPrivate((document, event) => heard.push(event.snapshot ? 'snapshot' : event.changes.length));
+    realtime.grant();
+    realtime.syncs()[0].reply(snapshot({ v: 3, private: { word: 'apple' }, pv: 4 }));
+    await connection.ready;
+    expect(same(connection.private, { word: 'apple' }) && connection.pv === 4 && same(heard, ['snapshot']), 'the snapshot holds it, at its version, and the listener is told');
+
+    realtime.whisper({ game: GAME, t: 'private', pv: 5, changes: [[['word'], 'pear'], [['hand'], [1, 2]]] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 6, changes: [[['hand'], [1, 2, 3]]] });
+    expect(same(connection.private, { word: 'pear', hand: [1, 2, 3] }) && connection.pv === 6 && same(heard, ['snapshot', 2, 1]), `patches are applied in order, got ${JSON.stringify(connection.private)} ${JSON.stringify(heard)}`);
+    expect(connection.v === 3, 'and have nothing to do with the shared version');
+
+    realtime.whisper({ game: GAME, t: 'private', pv: 6, changes: [[['word'], 'seen already']] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 2, changes: [[['word'], 'old']] });
+    expect(connection.private.word === 'pear' && realtime.syncs().length === 1, 'one already seen is ignored and costs no resync');
+
+    realtime.whisper({ game: 'other-game', t: 'private', pv: 7, changes: [[['word'], 'not mine']] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 'seven', changes: [[['word'], 'nonsense']] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 7 });
+    expect(connection.private.word === 'pear' && connection.pv === 6 && realtime.syncs().length === 1, 'another game\'s, and one that is malformed, are ignored');
+    pass('private data');
+  },
+
+  'a missing private patch is noticed from its version and a fresh snapshot replaces the document': async ({ pass }) => {
+    const { connection, realtime } = await open({}, snapshot({ private: { n: 0 }, pv: 0 }));
+    realtime.whisper({ game: GAME, t: 'private', pv: 1, changes: [[['n'], 1]] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 3, changes: [[['n'], 3]] });
+    expect(connection.private.n === 1 && realtime.syncs().length === 2, 'the patch after a gap is not applied on a guess, and a snapshot is asked for');
+
+    realtime.syncs()[1].reply(snapshot({ private: { n: 5, extra: true }, pv: 5 }));
+    await until(() => connection.pv === 5, 'the snapshot to be applied');
+    expect(same(connection.private, { n: 5, extra: true }), 'and it takes the document whole');
+    realtime.whisper({ game: GAME, t: 'private', pv: 6, changes: [[['n'], 6]] });
+    expect(connection.private.n === 6, 'then carries on from its version');
+    pass('private gap');
+  },
+
+  'private patches that arrive while a snapshot is on its way are held, and applied after it only if they are newer': async ({ pass }) => {
+    const realtime = fakeRealtime();
+    const connection = new GameConnection({ realtime, gameId: GAME, channel: CHANNEL });
+    realtime.grant();
+
+    realtime.whisper({ game: GAME, t: 'private', pv: 4, changes: [[['n'], 4]] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 5, changes: [[['n'], 5]] });
+    realtime.whisper({ game: GAME, t: 'private', pv: 6, changes: [[['n'], 6]] });
+    expect(connection.pv === -1 && same(connection.private, {}), 'nothing is applied to a document that has not arrived');
+
+    realtime.syncs()[0].reply(snapshot({ private: { n: 5 }, pv: 5 }));
+    await connection.ready;
+    expect(connection.pv === 6 && connection.private.n === 6 && realtime.syncs().length === 1, 'the one newer than the snapshot is applied, the older ones dropped, and there is no gap');
+    pass('held private');
+  },
+
+  'a reconnect fetches the snapshot again and replaces the private document with it': async ({ pass }) => {
+    const { connection, realtime } = await open({}, snapshot({ private: { word: 'first' }, pv: 2 }));
+    realtime.grant();
+    realtime.syncs()[1].reply(snapshot({ private: { word: 'second' }, pv: 9 }));
+    await until(() => connection.pv === 9, 'the second snapshot');
+    expect(same(connection.private, { word: 'second' }), 'what was missed while away is there');
+
+    // A server that restarted starts counting again: the snapshot, not the old version, decides
+    realtime.grant();
+    realtime.syncs()[2].reply(snapshot({ private: { word: 'after a restart' }, pv: 0 }));
+    await until(() => connection.pv === 0, 'the snapshot after a restart');
+    realtime.whisper({ game: GAME, t: 'private', pv: 1, changes: [[['word'], 'next']] });
+    expect(connection.private.word === 'next', 'and the first patch of the new session is applied');
+    pass('private reconnect');
+  },
+
+  'an observer\'s snapshot has no private document, so it holds none, and says it is watching': async ({ pass }) => {
+    const { connection, realtime } = await open({}, snapshot({ you: 'cat', players: { ann: { name: 'Ann', role: 'owner', online: true }, cat: { name: 'Cat', role: 'observer', online: true } } }));
+    expect(connection.observer === true && same(connection.private, {}) && connection.pv === 0, 'it is an observer with nothing private');
+    const heard = [];
+    connection.onPrivate(() => heard.push(1));
+    // Private data is only ever sent directly: the same thing arriving on the shared channel is not believed
+    realtime.deliver({ game: GAME, t: 'private', pv: 1, changes: [[['word'], 'leaked']] });
+    expect(same(connection.private, {}) && heard.length === 0, 'a private patch that came on the shared channel is ignored');
+
+    const { connection: player } = await open({}, snapshot());
+    expect(player.observer === false, 'a player is not an observer');
+    pass('observer');
+  },
+
   'close lets go of the channel and the direct listener, and says closed': async ({ pass }) => {
     const { connection, realtime } = await open();
     const heard = [];
@@ -304,7 +391,8 @@ export default {
     connection.close();
     expect(realtime.subscriptions[0].stopped && connection.status === 'closed', 'unsubscribed and closed');
     realtime.whisper({ game: GAME, t: 'event', name: 'x', data: 1 });
-    expect(heard.length === 0, 'and it no longer hears direct messages');
+    realtime.whisper({ game: GAME, t: 'private', pv: 1, changes: [[['word'], 'late']] });
+    expect(heard.length === 0 && connection.private.word === undefined, 'and it no longer hears direct messages, private ones included');
     connection.close();
     pass('close');
   }

@@ -218,20 +218,23 @@ export default class GameLobby extends ShadowComponent {
   renderGame(game){
     const type = this.typeOf(game.type);
     const owner = game.membership.role === 'owner';
+    // Someone who joined to watch: no code to share, nobody to invite, and a Watch link where a player has Play
+    const watching = game.membership.role === 'observer';
     const playUrl = type?.playUrl ? type.playUrl.replace('{id}', encodeURIComponent(game.id)) : null;
+    const watchUrl = type?.watchUrl && game.code ? type.watchUrl.replace('{code}', encodeURIComponent(game.code)) : null;
     const confirming = this.confirming === game.id;
     // A full game takes no more players, so it offers no invitation and no code: nothing to share
-    const full = type ? game.seatsTaken >= type.maxPlayers : false;
+    const full = watching || (type ? game.seatsTaken >= type.maxPlayers : false);
 
     return html`
       <li class="mb">
         <div class="d-f" style="gap: var(--spacer_h); align-items: center;">
           <span class="flex">
             <strong>${game.name}</strong>
-            <span class="tc-muted small">${type?.label || game.type} · ${game.playerCount}${type ? ` of ${type.maxPlayers}` : ''} players${owner ? ' · you own this' : ''}${game.live ? ' · running' : ''}</span>
+            <span class="tc-muted small">${type?.label || game.type} · ${watching ? 'Watching' : `${game.playerCount}${type ? ` of ${type.maxPlayers}` : ''} players`}${owner ? ' · you own this' : ''}${game.live ? ' · running' : ''}</span>
             ${game.code && !full ? html`<span class="small">Code <strong>${game.code}</strong></span>` : ''}
           </span>
-          ${playUrl ? html`<a class="btn primary" href=${playUrl}>Play</a>` : ''}
+          ${watching ? (watchUrl ? html`<a class="btn primary" href=${watchUrl}>Watch</a>` : '') : (playUrl ? html`<a class="btn primary" href=${playUrl}>Play</a>` : '')}
           ${owner && !full ? html`<button class="btn" @click=${() => { this.inviting = this.inviting === game.id ? null : game.id; }}><k-icon name="person_add"></k-icon> Invite</button>` : ''}
           ${confirming ? html`
             <span>${owner ? 'Delete this game for everyone?' : 'Leave this game?'}</span>

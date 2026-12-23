@@ -17,6 +17,8 @@ export default async (request, response) => {
     playUrl: type.playUrl,
     minPlayers: type.minPlayers,
     maxPlayers: type.maxPlayers,
+    maxObservers: type.maxObservers,
+    watchUrl: type.watchUrl,
     defaultSettings: type.defaultSettings,
   }));
   send(response, [null, { types }]);

@@ -6,6 +6,8 @@ A generic multiplayer game layer for [kempo](https://github.com/dustinpoissant/k
 - **Two kinds of data, kept apart on purpose.** `state` is what gets saved. `live` is what changes many times a second, such as positions, and is **never written to the database** on its own.
 - **Guests can play.** A visitor who has not logged in plays as a kempo guest, with no account. Their games become their account's when they log in. See [Guests](#guests).
 - **Live sync.** Every player's browser holds the same `state`, `live` data and roster as the server, through one realtime channel per running game.
+- **Private data.** What a player must not share with the others (a hand of cards, a secret word) is written to their own `data`, saved with the game and sent to that player alone. See [Private data](#private-data).
+- **Observers.** People can join a game to watch it, for a screen on a TV or a friend looking on: they take no seat, hold no private data and cannot play. See [Observers](#observers).
 - **Saving.** On a timer (30 seconds by default, only when something changed), on request, and when the last player leaves.
 - **A backend SDK, hooks and a frontend SDK**, plus a lobby element and an admin page.
 
@@ -18,6 +20,8 @@ It is built on kempo's realtime layer (kempo 4.4 or later). The only other thing
 - [Names](#names)
 - [Guests](#guests)
 - [Writing a game](#writing-a-game)
+- [Private data](#private-data)
+- [Observers](#observers)
 - [The frontend](#the-frontend)
 - [Server SDK](#server-sdk)
 - [Hooks](#hooks)
@@ -42,13 +46,14 @@ It is built on kempo's realtime layer (kempo 4.4 or later). The only other thing
 
 A game is **live** from the first time someone opens it until it has been empty for a while, is deleted, or the process stops. While live it lives in memory: its `state` and `live` documents, its players and their connections, a save timer and, if the game has a tick rate, a step timer. A game nobody is in costs nothing, so a site with a thousand saved games and ten people playing runs ten.
 
-The three documents synced to every player:
+The documents synced to a player:
 
-| Document | What it is | Saved? | Who writes it |
-|---|---|---|---|
-| `state` | What must survive a restart: the board, the world, progress | Yes, on the timer and on request | Your rules |
-| `live` | What changes many times a second: positions, cursors | **Never, unless your game chooses to** | Your rules |
-| `players` | Who is in the game: name, role, whether they are online | Membership is; presence is not | kempo-game |
+| Document | What it is | Who gets it | Saved? | Who writes it |
+|---|---|---|---|---|
+| `state` | What must survive a restart: the board, the world, progress | Everyone in the game, observers too | Yes, on the timer and on request | Your rules |
+| `live` | What changes many times a second: positions, cursors | Everyone in the game, observers too | **Never, unless your game chooses to** | Your rules |
+| `players` | Who is in the game: name, role, whether they are online | Everyone in the game, observers too | Membership is; presence is not | kempo-game |
+| `private` | One player's own data: a hand, a secret | **That player only** | Yes, with the game | Your rules, through `session.player(id).data` |
 
 Nothing a client sends changes any of them directly. A client sends an **input**, your rules decide what it means, and the resulting changes go out to everyone.
 
@@ -111,6 +116,8 @@ game.players[game.userId]   // { name: 'Zed', role: 'owner', online: true }, the
 
 A player who has joined a game can show its QR code, and a friend scans it to open the type's `joinUrl` with the code already in it. `GET /game/api/games/:id/qr` returns it as an SVG (drawn on the server with bwip-js), and only someone who has joined the game gets one, since the code lets a stranger in. The link is built from the request's own host, so it also works behind a proxy that sets `X-Forwarded-Proto`.
 
+`GET /game/api/games/:id/qr?watch=1` (or `watch=true`) draws the type's `watchUrl` instead, the page an observer opens. It is `404` for a type with no `watchUrl` or with `maxObservers` 0, and it is **not** refused when the game is full, since observers need no seat. Anyone who has joined may fetch either code, an observer included: they joined with the code, and a TV showing a game's lobby has to draw it. The player's code is still refused (`409`) when the players' seats are full, for observers too.
+
 `/game/components/ScanCode.js` is the other way round: `scanCode()` opens a dialog with the camera and resolves to what the code said, and `codeFrom(text)` takes the game code out of a join link (or returns the text when it is a code typed out). It uses the browser's `BarcodeDetector` where there is one, and otherwise the bundled ZXing in `/game/vendor/`, so no CDN is loaded. The lobby's join box has a **Scan a code** button that joins as soon as a code is read.
 
 Guests reach the live channel through kempo's realtime layer, which needs kempo 4.19 or later.
@@ -145,15 +152,17 @@ kempo stores that config when the extension is installed, so kempo-game reads it
 | `name` | | Required |
 | `module` | | Required. A path inside your package, starting `./` |
 | `label`, `description` | the name | Shown in the lobby |
-| `minPlayers`, `maxPlayers` | 1, 1 | Joined players. Input is refused until `minPlayers` have joined; invitations stop at `maxPlayers` |
+| `minPlayers`, `maxPlayers` | 1, 1 | Joined players, never observers. Input is refused until `minPlayers` have joined; invitations and joining with a code stop at `maxPlayers` |
+| `maxObservers` | 0 | How many people may join to watch, 0 to 200. 0 means the type allows no observers. See [Observers](#observers) |
 | `tickRate` | 0 | Steps a second while anyone is connected, up to 60. 0 means the game reacts to input alone |
 | `autosaveSeconds` | the site setting | Override how often a changed game is saved. 0 turns it off |
 | `idleSeconds` | the site setting | How long an empty running game is kept. 0 keeps it until deleted |
-| `removeAfterSeconds` | 0 | Remove a non-owner who has been away this long. 0 never |
+| `removeAfterSeconds` | 0 | Remove a non-owner, a player or an observer, who has been away this long. 0 never |
 | `allowPlayerSave` | false | Let any player save, not only the owner |
 | `defaultSettings` | `{}` | Settings a new game starts with |
 | `playUrl` | none | Where the lobby's Play button goes; `{id}` is the game's id |
 | `joinUrl` | none | The page a friend opens to join with the code, such as `"/my-game/?code={code}"`. It is what the game's QR code links to, and without it there is no QR code |
+| `watchUrl` | none | The page an observer opens with the code, such as `"/my-game/board?code={code}"`: a site path containing `{code}`. It is what `GET /game/api/games/:id/qr?watch=1` draws. Needs `maxObservers` above 0 to be used |
 
 ### The rules module
 
@@ -176,8 +185,8 @@ export const onInput = ({ session, player, input }) => {
 |---|---|---|
 | `onCreate({ settings, ownerId })` | A game is created | The starting `state` (an object) |
 | `onLoad({ session })` | The game goes live | Rebuild `live` from `state` here |
-| `onConnect({ session, player })` | A player's first connection opens | |
-| `onDisconnect({ session, player })` | A player's last connection closes | |
+| `onConnect({ session, player })` | A player's first connection opens. Not called for an observer | |
+| `onDisconnect({ session, player })` | A player's last connection closes. Not called for an observer | |
 | `onInput({ session, player, input })` | A player sent input | The reply that player receives |
 | `onTick({ session, dt })` | Each step, `dt` in seconds. Only for a type with a `tickRate` | |
 | `onSave({ session, save })` | Just before a save. Edit `save.state` to fold anything from `live` into what is saved | |
@@ -193,7 +202,8 @@ Refuse an input on purpose by throwing `{ code, msg }`: the sender receives that
 |---|---|
 | `session.state` | The saved document. Write to it as you would any object |
 | `session.live` | The fast-changing document, never saved by the sync path |
-| `session.players` / `session.player(id)` | `{ id, name, role, online, data }`. `data` is saved per-player data (a level, an inventory) and is not synced; copy what others need into `state` or `live` |
+| `session.players` / `session.player(id)` | Players only: `{ id, name, role, online, data }`. `data` is the player's private data (a level, an inventory, a hand), saved with the game and synced to that player alone; see [Private data](#private-data). `session.player(id)` is `null` for an observer and for someone not in the game |
+| `session.observers` | Observers only, read-only: `{ id, name, role: 'observer', online }`, frozen and with no `data`. See [Observers](#observers) |
 | `session.settings` | A copy of the game's settings |
 | `session.setState(value)`, `session.setLive(value)` | Replace a whole document |
 | `session.emit(name, data, { to })` | Tell everyone, or the player(s) in `to`. Best effort: an event can be skipped for a client that is behind, so anything that must not be lost belongs in `state` |
@@ -217,6 +227,55 @@ export const onSave = ({ session, save }) => { save.state.positions = { ...sessi
 export const onLoad = ({ session }) => { session.setLive({ positions: session.state.positions || {} }); };
 ```
 
+## Private data
+
+`session.player(id).data` is a document that belongs to one player: a hand of cards, a secret word, a hidden role. It is saved with the game, and **only its owner is ever sent it**.
+
+```javascript
+export const onInput = ({ session, player, input }) => {
+  if(input.type === 'deal'){
+    session.player(player.id).data.hand = drawCards(5);   // only this player's browser receives it
+    session.state.dealt[player.id] = 5;                   // everyone sees how many cards, never which
+  }
+};
+```
+
+How it is delivered:
+
+- **Snapshot.** A player's snapshot has `private` (their `data`) and `pv` (its version). Nobody else's snapshot has either, and an observer's snapshot has neither key at all.
+- **Patches.** A change to `data` is sent as `{ game, t: 'private', pv, changes }`, directly to the connections that player has open on the game's channel, and **never published on the channel**, which everyone in the game, observers included, is subscribed to. Changes are batched like the shared documents: one patch per tick, or as soon as the step that made them ends for a game with no tick rate. A person with two tabs open receives it in both.
+- **Versions.** `pv` counts one player's private patches, the way `v` counts the shared ones. The browser applies the next, ignores one it has seen, and fetches a snapshot on a gap.
+- **Reconnecting.** A snapshot is fetched on every connect and reconnect, so it restores the document. After a server restart a game starts again from what was saved, and `pv` starts again from 0; the snapshot, not the old version, decides.
+- **Saving.** `data` is saved with the game (in the same transaction as `state`) and a change to `data` alone makes the game dirty. It is not part of `state`, is not passed to `onSave`'s `save.state`, and is not counted against `max_state_bytes`.
+- **Leaving.** A player who leaves or is removed loses their data with their place (it lives on their row), and their connections are closed. If they join again they start with `{}`. A guest's data is under their public id, like everything else, and moves to their account when they log in only as far as it was last saved.
+- **Reading it.** `session.player(id).data` is the same tracked object as `session.state`: writes through it are noticed, and the same rules apply (JSON only, arrays sent whole, write through the document). Write secrets here and **only** here: anything put in `state`, `live` or an event sent to everyone is public. `session.emit(name, data, { to })` is the way to send one player a one-off message.
+- **Not in** any other player's snapshot, a patch on the channel, the roster, a `session.emit` event, a hook's data, the log, or what `getGame` and `listGames` return. kempo-game never puts `data` in any of them; a rule that copies it into `state` has made it public.
+
+## Observers
+
+An observer joins a game to watch it. They are a row in `kempoGamePlayer` with `role: 'observer'`. Think of a score board on a TV, or a friend looking on.
+
+Joining needs a type that sets `maxObservers` above 0 and the game's code:
+
+```javascript
+const [error, { game, player, joined }] = await joinByCode(code, { observe: true });   // browser; player.role === 'observer'
+```
+
+Rules, all of them tested:
+
+- **No seat.** `maxPlayers`, `minPlayers`, "is the game full", `seatsTaken`, invitations and joining with a code count players only. A game whose seats are all taken can still be watched, and observers never stop a player taking the last seat.
+- **Limits.** A type with no `maxObservers` refuses with `409` "This game does not allow observers". Past `maxObservers` it refuses with `409` "This game has enough observers". Someone leaving makes room.
+- **Who.** Signed-in users and guests (a guest's place is under their public id, like a player's).
+- **Never both.** Someone already in the game gets their place back with `joined: false` when they ask to observe, a player included, and an owner stays the owner. An observer who asks to play (without `observe`) is refused with `409`; they have to leave first. Someone holding an invitation has to accept or decline it before observing (`409`). An observer cannot be invited (`409`) or be handed ownership (`409`).
+- **What they receive.** `state`, `live`, the roster and events sent to everyone, and nothing private: no `private`, no `pv`. The roster lists them with `role: 'observer'` so a screen can show or hide them.
+- **What they cannot do.** Anything but ask for a snapshot. Input, saving and any other message are refused with `403` "Observers cannot play" by the engine itself, before the rules are called; `POST /game/api/games/:id/save` too, even where `allowPlayerSave` is set.
+- **What the rules see.** `session.players` has players only and `session.observers` has the observers. `onConnect` and `onDisconnect` are not called for them. `session.player(id)` is `null` for an observer.
+- **Presence and idling.** Observers are online or offline in the roster like players, but **a game with only observers connected is empty**: they do not cancel the idle end, restart its clock, or start the tick. The game ends when it has had no player connected for `idleSeconds`, which closes the observers' channel (`410`); a page that must outlive that opens the game again with `join`.
+- **Absent observers** are removed after `removeAfterSeconds`, as players are (`0` keeps them for ever, and with a screen that a new guest opens each time that fills `maxObservers`, so set it for such a type). The owner removing an observer is `DELETE /game/api/games/:id/players/:userId`, as for a player.
+- **Hooks.** `game:observer_joined` and `game:observer_left` replace `game:player_joined` and `game:player_left` for them. See [Hooks](#hooks).
+- **Lists.** `listGames` entries have `membership.role: 'observer'`, and every entry has `observerCount`; `playerCount` and `seatsTaken` leave observers out. The lobby shows such a game as "Watching" with a Watch link (when the type has a `watchUrl`) and Leave, and no code or invitation.
+- **A guest who logs in** keeps what they were: a guest who watched stays watching, a guest who played is never turned into an observer by the account having watched, and an invitation the account holds is left alone. When a guest game's owner is deleted, ownership goes to the player who has been in longest, never to an observer, and a game with only observers left is deleted.
+
 ## The frontend
 
 `/game/sdk.js` mirrors the server SDK's names and returns the same `[error, data]` tuples:
@@ -231,21 +290,23 @@ game.onPlayers(players => drawRoster(players));
 await game.send({ type: 'move', cell: 4 });  // resolves with what your rules returned, or rejects with { code, msg }
 ```
 
-A connection (`GameConnection`) holds `state`, `live`, `players`, `info` and `userId`, and offers:
+A connection (`GameConnection`) holds `state`, `live`, `players`, `private`, `info` and `userId`, and offers:
 
 | | |
 |---|---|
 | `send(input)` | Send input. Resolves with the rules' reply, rejects with `{ code, msg }` |
 | `save()` | Save now. Owner only unless the type says otherwise |
-| `onState`, `onLive`, `onPlayers` | Listen; each is called with the document and `{ changes }` (or `{ snapshot: true }`) |
+| `private`, `pv` | This player's own data and its version. `{}` for an observer. See [Private data](#private-data) |
+| `observer` | `true` for someone who joined to watch |
+| `onState`, `onLive`, `onPlayers`, `onPrivate` | Listen; each is called with the document and `{ changes }` (or `{ snapshot: true }`) |
 | `onEvent([name], fn)` | Something the game announced with `session.emit` |
 | `onSettings`, `onStatus`, `onClosed`, `onError` | |
 | `status` | `connecting`, `live`, `reconnecting` or `closed` |
 | `resync()`, `close()` | |
 
-It keeps itself in step. A snapshot is fetched on connect and after every reconnect. Each patch carries a version: the next is applied, one already seen is ignored, and a gap (a patch was skipped for a client that was behind) triggers a fresh snapshot rather than a guess. If the server restarted, the game is opened again by itself and play resumes.
+It keeps itself in step. A snapshot is fetched on connect and after every reconnect. Each patch carries a version: the next is applied, one already seen is ignored, and a gap (a patch was skipped for a client that was behind) triggers a fresh snapshot rather than a guess. The same holds for `private` with `pv`: its patches arrive as direct messages to this player's connections, and a private patch that comes on the shared channel is not believed. If the server restarted, the game is opened again by itself and play resumes.
 
-The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `joinByCode(code)`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
+The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `joinByCode(code, { observe })`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
 
 ### Game codes
 
@@ -257,6 +318,8 @@ if(!error) location.href = `/my-game/play?game=${game.id}`;
 ```
 
 Joining with a code needs no invitation, only room. It seats the player straight away (a player who was invited, or who declined, is seated too), runs the same `game:before_join` guard as accepting an invitation, and answers `409` when the game is full, `404` when no game has the code and `400` when what was typed cannot be a code. Someone already in the game gets `joined: false` and the game back, so a code or a link can be used twice. The last seat is taken under a lock, so two people arriving together cannot both get it. `POST /game/api/join` with `{ code }` is the same call over HTTP.
+
+`observe: true` (`joinByCode(code, { observe: true })`, `{ code, observe: true }` over HTTP) joins to watch instead, and needs no seat. Only the boolean `true` counts. See [Observers](#observers).
 
 A code is not a password. It is only a way in for someone who has it, to a game that has room, and the game's rules still decide what they may do there. Sites updating from before codes get one for every existing game when the extension updates.
 
@@ -289,12 +352,12 @@ Everything returns `[error, data]`. These are the *data* operations: the routes 
 | `deleteGame({ gameId, actorId })` | Ends the game for everyone in it |
 | `invitePlayer({ gameId, userId \| email, invitedBy })` | Fails when the game is full, counting invitations |
 | `acceptInvite`, `declineInvite`, `leaveGame` | `({ gameId, userId })` |
-| `joinByCode({ code, userId, guestSessionId })` | Seats the user in the game with that code, if it has room. Returns `{ game, player, joined }`. For a guest pass their public id as `userId` and their token as `guestSessionId` |
+| `joinByCode({ code, userId, guestSessionId, observe })` | Seats the user in the game with that code, if it has room, or with `observe: true` makes them an observer (no seat). Returns `{ game, player, joined }`. For a guest pass their public id as `userId` and their token as `guestSessionId` |
 | `removePlayer({ gameId, userId, actorId })` | The owner removes anyone but themselves; a player only themselves |
 | `transferOwnership({ gameId, toUserId, actorId })` | To a player who has joined |
 | `joinGame({ gameId, userId })` | Makes the game live and returns its `channel` |
 | `saveGame({ gameId })` | Save a running game now |
-| `getSession({ gameId })` | The live session of a game this process is running, or `null` |
+| `getSession({ gameId })` | The live session of a game this process is running, or `null`. It is the object the rules see, `session.players[].data` included: for server code you trust |
 | `listTypes()`, `getType(id)` | |
 | `shutdownGames()` | Save and stop every running game. Call it from a graceful shutdown |
 
@@ -309,13 +372,15 @@ Other extensions react to games through kempo's hooks. Hooks are for **lifecycle
 | `game:created` | `{ gameId, type, ownerId }` | |
 | `game:deleted` | `{ gameId, type, ownerId }` | |
 | `game:player_invited` | `{ gameId, type, userId, invitedBy }` | |
-| `game:player_joined` | `{ gameId, type, userId }` | Accepting an invitation, or joining with a code |
-| `game:player_left` | `{ gameId, type, userId, reason }` | `reason` is `left`, `removed` or `absent` |
+| `game:player_joined` | `{ gameId, type, userId }` | Accepting an invitation, or joining with a code. Never for an observer |
+| `game:player_left` | `{ gameId, type, userId, reason }` | `reason` is `left`, `removed` or `absent`. Never for an observer |
+| `game:observer_joined` | `{ gameId, type, userId }` | Joining with a code to watch |
+| `game:observer_left` | `{ gameId, type, userId, reason }` | An observer left (`left`), was removed by the owner (`removed`) or was away too long (`absent`) |
 | `game:ownership_changed` | `{ gameId, type, from, to }` | |
 | `game:started` | `{ gameId, type }` | The game went live on this process |
 | `game:ended` | `{ gameId, type, reason }` | `idle`, `deleted`, `shutdown`, `stale`, `error` or `ended` |
 | `game:saved` | `{ gameId, type, version, reason }` | `autosave`, `requested`, `manual` or `end` |
-| `game:before_join` | `{ gameId, type, userId, stage }` | **Guard.** `stage` is `accept` (also used for joining with a code) or `play` |
+| `game:before_join` | `{ gameId, type, userId, stage, observer }` | **Guard.** `stage` is `accept` (also used for joining with a code to play), `observe` (joining with a code to watch) or `play` (opening the game, as a player or an observer). `observer` is `true` for someone watching |
 | `game:before_save` | `{ gameId, type, reason, actorId }` | **Guard** |
 
 A guard refuses by throwing `{ code, msg }`, and the player receives that code and message. Anything else it throws, or a database that cannot be reached, refuses with a generic `403` and logs the cause, so a broken guard fails closed and never leaks why.
@@ -390,6 +455,7 @@ What is covered, and each property has been checked to fail when the code provid
 
 - `tracker` and `connection`: the change format converges under random writes, and the browser connection stays in step through gaps, repeats, slow snapshots and a restarted server. No database.
 - `games`: creating, inviting, accepting, leaving, removing, transferring, limits and hooks, against a real database and a real install.
+- `private-data` and `observers`: private data (what is sent to whom, versions, tabs, saving and restoring, leaving, guests) with a sweep that proves another player's data is nowhere in anything a player, an observer or the channel is handed, and every rule of observers (seats, limits, refusals, hooks, QR, idling, merging).
 - `live`: a running game with the clock and realtime replaced, so half a minute of autosaves runs in a moment: batching, saving only what changed, the version check, ending, presence and removal.
 - `names`, `migration` and `requirements`: where names come from (a display name, the account's name, a guest's), a display name changing in a running game, the move from nicknames, and kempo refusing to install without kempo-profiles.
 - `click-race`: a real server, real users and real WebSocket clients playing the test game to a win.
@@ -402,7 +468,7 @@ The test game, "click race", lives in `tests/fixtures` and is never published. T
 - **A game.** Rules, rendering and content belong to your extension.
 - **Several processes running one game.** See [Running it in production](#running-it-in-production).
 - **Client-side prediction, interpolation and lag compensation.** A game does those in its own client code.
-- **Matchmaking, public game lists, spectators and chat.** Chat is a channel a game or another extension can add.
+- **Matchmaking, public game lists and chat.** Chat is a channel a game or another extension can add. Observers watch a game they have the code of; there is no list of games to watch.
 - **Billing.** Access is `game:play` plus membership, which is where a paywall would sit; nothing here charges anyone.
 - **Save history or undo.** One current state per game.
 

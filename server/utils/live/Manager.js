@@ -1,5 +1,5 @@
 import { realtime, triggerHook } from 'kempo/server/sdk.js';
-import LiveGame from './LiveGame.js';
+import LiveGame, { OBSERVER } from './LiveGame.js';
 import { OWNER, readConfig } from '../config/settings.js';
 import { getType, loadModule } from '../types/types.js';
 import { findGame, findPlayers, saveState, deletePlayer } from '../games/store.js';
@@ -111,6 +111,9 @@ export default class Manager {
       deps: {
         publish: (channel, data) => this.#publish(channel, data),
         direct: (connectionId, data) => this.#realtime.sendToConnection({ connectionId, data }),
+        // A player's own data: to the connections subscribed to this game's channel as that person, behind the channel's own queue so it stays in step with what is published
+        subscribers: channel => this.#subscribers(channel),
+        private: (channel, connectionId, data) => this.#sendPrivate(channel, connectionId, data),
         save: game => this.save(game, { reason: 'requested' }),
         log: this.#log,
       },
@@ -165,7 +168,8 @@ export default class Manager {
     const live = this.#channels.get(channel);
     if(!live || live.runtime.ending) return;
 
-    this.#clearIdle(live);
+    // An observer does not keep a game alive: only a connected player cancels its idle end
+    if(live.member(userId)?.role !== OBSERVER) this.#clearIdle(live);
     const removal = live.runtime.removal.get(userId);
     if(removal){
       this.#timers.clearTimeout(removal);
@@ -173,7 +177,7 @@ export default class Manager {
     }
 
     const { first } = await live.connect(userId, connectionId);
-    if(first && live.type.tickRate > 0 && !live.runtime.tick) this.#startTick(live);
+    if(first && live.type.tickRate > 0 && !live.runtime.tick && live.member(userId)?.role !== OBSERVER) this.#startTick(live);
   };
 
   disconnected = async ({ channel, userId, connectionId }) => {
@@ -190,7 +194,8 @@ export default class Manager {
       live.runtime.removal.set(userId, timer);
     }
 
-    if(live.onlineCount === 0){
+    // `onlineCount` is players only, so an observer leaving does not restart the idle clock of a game with no player in it
+    if(member?.role !== OBSERVER && live.onlineCount === 0){
       this.#stopTick(live);
       this.#startIdle(live);
     }
@@ -201,8 +206,9 @@ export default class Manager {
     const member = live.member(userId);
     if(!member || member.connections.size || member.role === 'owner') return;
 
+    const observer = member.role === OBSERVER;
     await deletePlayer(live.id, userId);
-    await this.#notify('game:player_left', { gameId: live.id, userId, reason: 'absent' });
+    await this.#notify(observer ? 'game:observer_left' : 'game:player_left', { gameId: live.id, type: live.type.id, userId, reason: 'absent' });
     await this.refresh(live.id);
   };
 
@@ -216,11 +222,14 @@ export default class Manager {
 
     const type = data && typeof data === 'object' ? data.t : undefined;
 
-    if(type === 'input') return live.input({ userId: user.id, input: data.input });
+    // Someone watching may read the game and do nothing else. The engine refuses their input again (LiveGame.input), so the rules cannot be reached even by a path added here later
     if(type === 'sync') return live.snapshot(user.id);
+    const member = live.member(user.id);
+    if(member.role === OBSERVER) throw { code: 403, msg: 'Observers cannot play' };
+
+    if(type === 'input') return live.input({ userId: user.id, input: data.input });
 
     if(type === 'save'){
-      const member = live.member(user.id);
       if(member.role !== 'owner' && !live.type.allowPlayerSave) throw { code: 403, msg: 'Only the owner can save this game' };
       const [error, result] = await this.save(live, { reason: 'requested', actorId: user.id });
       if(error) throw error;
@@ -401,8 +410,8 @@ export default class Manager {
       row.ownerId,
     );
 
-    for(const { connections } of dropped){
-      for(const connectionId of connections) this.#realtime.closeConnection({ connectionId, code: 1000, reason: 'You are no longer in this game' });
+    for(const { connections, reason } of dropped){
+      for(const connectionId of connections) this.#realtime.closeConnection({ connectionId, code: 1000, reason });
     }
   };
 
@@ -418,17 +427,37 @@ export default class Manager {
     Internals
   */
 
-  #publish = (channel, data) => {
+  #enqueue = (channel, task) => {
     const previous = this.#chains.get(channel) || Promise.resolve();
-    const next = previous
-      .then(async () => {
-        const [error] = await this.#realtime.publish({ channel, data });
-        // A 404 is the game ending while a last patch was still in flight
-        if(error && error.code !== 404) this.#log.error(`[kempo-game] could not publish to ${channel}: ${error.msg}`);
-      })
-      .catch(() => {});
+    const next = previous.then(task).catch(() => {});
     this.#chains.set(channel, next);
     next.then(() => { if(this.#chains.get(channel) === next) this.#chains.delete(channel); });
+  };
+
+  #publish = (channel, data) => this.#enqueue(channel, async () => {
+    const [error] = await this.#realtime.publish({ channel, data });
+    // A 404 is the game ending while a last patch was still in flight
+    if(error && error.code !== 404) this.#log.error(`[kempo-game] could not publish to ${channel}: ${error.msg}`);
+  });
+
+  /*
+    One person's private patch, to one of their connections. It goes through the same queue as what is published, so a
+    browser hears the shared change and the private one of the same step in the order they were made. It is never
+    published: nothing on the channel carries it.
+  */
+  #sendPrivate = (channel, connectionId, data) => this.#enqueue(channel, () => {
+    this.#realtime.sendToConnection({ connectionId, data });
+  });
+
+  /*
+    The connections subscribed to a game's channel, with who each is. It comes from the realtime hub and not from the
+    presence this class keeps, because the hub registers a subscription before the browser is told it exists: a private
+    patch made between "subscribed" and the hook that records presence would otherwise miss a tab that is already asking
+    for its snapshot.
+  */
+  #subscribers = (channel) => {
+    const [, found] = this.#realtime.listSubscribers({ channel });
+    return (found?.subscribers || []).map(({ userId, connectionId }) => ({ userId, connectionId }));
   };
 
   #notify = async (event, data) => {

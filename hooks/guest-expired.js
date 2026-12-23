@@ -18,8 +18,9 @@ export default async ({ tx, guestSessionId }) => {
     await tx.delete(kempoGamePlayer).where(eq(kempoGamePlayer.id, place.id));
     if(!game || game.ownerId !== guestId) continue;
 
+    // Only a player can own a game: someone who is watching is never handed it, and a game only watchers are left in is deleted
     const [next] = await tx.select().from(kempoGamePlayer)
-      .where(and(eq(kempoGamePlayer.gameId, game.id), eq(kempoGamePlayer.status, 'joined'), ne(kempoGamePlayer.userId, guestId)))
+      .where(and(eq(kempoGamePlayer.gameId, game.id), eq(kempoGamePlayer.status, 'joined'), ne(kempoGamePlayer.userId, guestId), ne(kempoGamePlayer.role, 'observer')))
       .orderBy(asc(kempoGamePlayer.joinedAt))
       .limit(1);
 

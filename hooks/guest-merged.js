@@ -14,6 +14,8 @@ import { kempoGame, kempoGamePlayer } from '../server/db/schema.js';
   It returns the games it changed. A game running right now still has the guest's public id as a player, so
   guest-merged-committed asks it to look at the table again once this has committed.
 */
+const RANK = { observer: 0, player: 1, owner: 2 };
+
 export default async ({ tx, guestSessionId, userId }) => {
   const guestId = guestPublicId(guestSessionId);
   if(!guestId) return { gameIds: [] };
@@ -34,11 +36,20 @@ export default async ({ tx, guestSessionId, userId }) => {
       continue;
     }
 
-    // One place, not two: the user's own, with the better of the two roles and the earlier join
+    // A guest who was only watching, and an account that holds an invitation (or declined one): the invitation is left as it was and the watching ends
+    if(place.role === 'observer' && existing.status !== 'joined'){
+      await tx.delete(kempoGamePlayer).where(eq(kempoGamePlayer.id, place.id));
+      continue;
+    }
+
+    // One place, not two: the user's own, with the better of the two roles and the earlier join. An observer is the lowest, so a guest
+    // who was playing is never turned into a watcher, nor the account's seat lost, by the account having been watching
     await tx.update(kempoGamePlayer)
       .set({
-        role: place.role === 'owner' ? 'owner' : existing.role,
+        role: (RANK[place.role] ?? 1) > (RANK[existing.role] ?? 1) ? place.role : existing.role,
         status: 'joined',
+        // An account that was only watching takes the guest's own data with the seat it now holds
+        ...(existing.role === 'observer' && place.role !== 'observer' ? { data: place.data } : {}),
         joinedAt: existing.joinedAt && place.joinedAt ? (existing.joinedAt < place.joinedAt ? existing.joinedAt : place.joinedAt) : (existing.joinedAt || place.joinedAt),
       })
       .where(eq(kempoGamePlayer.id, existing.id));

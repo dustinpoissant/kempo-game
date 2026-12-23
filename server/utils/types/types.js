@@ -31,8 +31,9 @@ import { getEnabledExtensions } from 'kempo/server/utils/extensions/scopeCache.j
   Besides the rules, a type can say how it behaves: minPlayers and maxPlayers, tickRate (steps a second while
   anyone is connected, 0 for a game that reacts to input alone), autosaveSeconds and idleSeconds (to override
   the site's), removeAfterSeconds (remove a non-owner who has been away this long, 0 to never), allowPlayerSave
-  (let any player save, not only the owner), defaultSettings, and playUrl (where the lobby sends a player who
-  clicks Play, with {id} standing for the game's id).
+  (let any player save, not only the owner), defaultSettings, playUrl (where the lobby sends a player who
+  clicks Play, with {id} standing for the game's id), maxObservers (how many people may watch without playing, 0 for a
+  game that allows no observers) and watchUrl (the page an observer opens with the game's code, as joinUrl is for players).
 
   It is loaded once and kept in memory. Handling input never touches the database or the disk.
 */
@@ -86,9 +87,10 @@ const normalise = (extension, raw) => {
   const autosaveSeconds = raw.autosaveSeconds === undefined ? null : integer(raw.autosaveSeconds, null, 0, 86400);
   const idleSeconds = raw.idleSeconds === undefined ? null : integer(raw.idleSeconds, null, 0, 86400);
   const removeAfterSeconds = integer(raw.removeAfterSeconds, 0, 0, 604800);
+  const maxObservers = integer(raw.maxObservers, 0, 0, MAX_PLAYERS_LIMIT);
 
-  if([minPlayers, maxPlayers, tickRate, removeAfterSeconds].includes(null) || (raw.autosaveSeconds !== undefined && autosaveSeconds === null) || (raw.idleSeconds !== undefined && idleSeconds === null)){
-    report(`${id} was left out: a numeric option is not a whole number in range (tickRate 0 to ${MAX_TICK_RATE}, players 1 to ${MAX_PLAYERS_LIMIT})`);
+  if([minPlayers, maxPlayers, tickRate, removeAfterSeconds, maxObservers].includes(null) || (raw.autosaveSeconds !== undefined && autosaveSeconds === null) || (raw.idleSeconds !== undefined && idleSeconds === null)){
+    report(`${id} was left out: a numeric option is not a whole number in range (tickRate 0 to ${MAX_TICK_RATE}, players 1 to ${MAX_PLAYERS_LIMIT}, observers 0 to ${MAX_PLAYERS_LIMIT})`);
     return null;
   }
   if(minPlayers > maxPlayers){
@@ -101,6 +103,10 @@ const normalise = (extension, raw) => {
   }
   if(raw.joinUrl !== undefined && (typeof raw.joinUrl !== 'string' || !raw.joinUrl.startsWith('/') || !raw.joinUrl.includes('{code}'))){
     report(`${id} was left out: joinUrl must be a site path containing {code}, such as "/my-game/?code={code}"`);
+    return null;
+  }
+  if(raw.watchUrl !== undefined && (typeof raw.watchUrl !== 'string' || !raw.watchUrl.startsWith('/') || !raw.watchUrl.includes('{code}'))){
+    report(`${id} was left out: watchUrl must be a site path containing {code}, such as "/my-game/board?code={code}"`);
     return null;
   }
   if(raw.defaultSettings !== undefined && (typeof raw.defaultSettings !== 'object' || raw.defaultSettings === null || Array.isArray(raw.defaultSettings))){
@@ -121,9 +127,11 @@ const normalise = (extension, raw) => {
     autosaveSeconds,
     idleSeconds,
     removeAfterSeconds,
+    maxObservers,
     allowPlayerSave: raw.allowPlayerSave === true,
     playUrl: raw.playUrl || null,
     joinUrl: raw.joinUrl || null,
+    watchUrl: raw.watchUrl || null,
     defaultSettings: raw.defaultSettings || {},
   };
 };

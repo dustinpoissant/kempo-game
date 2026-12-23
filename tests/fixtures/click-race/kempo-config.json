@@ -49,6 +49,34 @@
         "tickRate": 0
       },
       {
+        "name": "watched",
+        "label": "Watched",
+        "description": "Two players, up to two observers, no tick, saved on request. For observers and private data.",
+        "module": "./game.js",
+        "minPlayers": 2,
+        "maxPlayers": 2,
+        "maxObservers": 2,
+        "tickRate": 0,
+        "autosaveSeconds": 0,
+        "idleSeconds": 3,
+        "removeAfterSeconds": 1,
+        "allowPlayerSave": true,
+        "joinUrl": "/watched/?code={code}",
+        "watchUrl": "/watched/board?code={code}"
+      },
+      {
+        "name": "watched-tick",
+        "label": "Watched, with a tick",
+        "description": "One or two players and one observer, with a tick, to see what an observer does and does not keep alive.",
+        "module": "./game.js",
+        "minPlayers": 1,
+        "maxPlayers": 2,
+        "maxObservers": 1,
+        "tickRate": 20,
+        "autosaveSeconds": 2,
+        "idleSeconds": 3
+      },
+      {
         "name": "broken",
         "module": "../escape.js"
       }

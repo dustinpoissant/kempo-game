@@ -27,6 +27,7 @@ import GameConnection from '../public/GameConnection.js';
 */
 
 const RACE = `${FIXTURE}:click-race`;
+const WATCHED = `${FIXTURE}:watched`;
 const state = { server: null, port: 10000 + Math.floor(Math.random() * 20000), dir: path.join(root, 'tests', '.tmp-e2e'), clients: [] };
 
 const base = () => `http://127.0.0.1:${state.port}`;
@@ -121,10 +122,12 @@ const refused = ([error], code, what) => {
   Clients: the browser's realtime client with the session cookie added, since Node has no cookie jar
 */
 
-const realtimeFor = (user) => {
+const realtimeFor = (user, frames) => {
   class CookieSocket extends WebSocket {
     constructor(url){
       super(url, { headers: { Cookie: cookieOf(user) } });
+      // Every frame as it came off the wire, for a test that must say what a connection was never sent
+      if(frames) this.addEventListener('message', event => frames.push(String(event.data)));
     }
   }
   const client = new RealtimeClient({
@@ -513,6 +516,91 @@ const suite = () => ({
     await a1.send({ type: 'click' });
     await until(() => b1.live.scores[ann.id] === 1, 'the other player to see a click after the restart');
     pass('restart');
+  },
+
+  'private data and observers over real sockets: a secret reaches its owner\'s tabs and nobody else\'s, an observer watches and cannot play, and a restart restores it': async ({ pass }) => {
+    const ann = await player('ann');
+    const bob = await player('bob');
+    const cat = await player('cat');
+    const { game } = ok(await api(ann, 'POST', '/games', { type: WATCHED, name: 'Watched' }), 'creating');
+    ok(await api(bob, 'POST', '/join', { code: game.code }), 'bob joining to play');
+    const watching = ok(await api(cat, 'POST', '/join', { code: game.code, observe: true }), 'cat joining to watch');
+    expect(watching.joined === true && watching.player.role === 'observer', 'cat is an observer');
+
+    // Everything the two who must never see ann's secret are sent, as it comes off the wire
+    const bobFrames = [];
+    const catFrames = [];
+
+    const annTab1 = await open(ann, game.id);
+    const annTab2 = await open(ann, game.id);
+    const bobSide = await open(bob, game.id, realtimeFor(bob, bobFrames));
+    const catSide = await open(cat, game.id, realtimeFor(cat, catFrames));
+    const [a1, a2, b, c] = [annTab1, annTab2, bobSide, catSide].map(side => side.connection);
+    await until(() => a1.players[bob.id]?.online && a1.players[cat.id]?.online, 'everyone to be online');
+
+    expect(c.observer === true && !b.observer && c.players[cat.id].role === 'observer' && b.players[cat.id].role === 'observer', 'the observer is in everyone\'s roster, flagged');
+    expect(same(a1.private, {}) && same(c.private, {}), 'nobody has anything private yet');
+
+    await a1.send({ type: 'secret', value: 'ANN-WORD' });
+    await until(() => a1.private.secret === 'ANN-WORD' && a2.private.secret === 'ANN-WORD', 'both of ann\'s tabs to hold the secret');
+    await b.send({ type: 'secret', value: 'BOB-WORD' });
+    await until(() => b.private.secret === 'BOB-WORD', 'bob to hold his');
+    await wait(150);
+
+    expect(a1.private.secret === 'ANN-WORD' && a2.pv === a1.pv, 'ann\'s tabs agree');
+    expect(same(c.private, {}) && b.private.secret === 'BOB-WORD' && a1.private.secret === 'ANN-WORD', 'bob and ann hold their own, and the observer holds nothing');
+    expect(!bobFrames.join().includes('ANN-WORD') && !catFrames.join().includes('ANN-WORD') && !catFrames.join().includes('BOB-WORD'), 'and nothing of it crossed the wire to the others');
+    expect(bobFrames.join().includes('BOB-WORD') && catFrames.length > 0, 'though bob was sent his own, and the observer was sent the game');
+
+    // The observer can look and not touch
+    const refusal = await c.send({ type: 'click' }).catch(error => error);
+    expect(refusal.code === 403 && refusal.msg === 'Observers cannot play', `an observer's input is refused, got ${JSON.stringify(refusal)}`);
+    expect((await c.save().catch(error => error)).code === 403, 'and so is a save');
+    refused(await api(cat, 'POST', `/games/${game.id}/save`, {}), 403, 'an observer saving over HTTP');
+    expect(ok(await api(ann, 'POST', `/games/${game.id}/save`, {}), 'the owner saving').version === 1, 'the owner may save');
+    const mine = ok(await api(cat, 'GET', '/games'), 'cat\'s games').games[0];
+    expect(mine.membership.role === 'observer' && mine.observerCount === 1 && mine.playerCount === 2, 'the observer\'s list says they are watching');
+
+    const qr = await fetch(`${base()}/game/api/games/${game.id}/qr?watch=1`, { headers: { Cookie: cookieOf(cat) } });
+    expect(qr.status === 200 && /svg/.test(qr.headers.get('content-type')) && (await qr.text()).includes('<svg'), 'the watch QR code is drawn');
+    expect((await fetch(`${base()}/game/api/games/${game.id}/qr`, { headers: { Cookie: cookieOf(ann) } })).status === 409, 'the player\'s is refused, the game being full');
+
+    // A restart: ann's secret was saved with the game and comes back to her, and to nobody else
+    await stopServer();
+    await startServer();
+    await until(() => [a1, a2, b, c].every(connection => connection.status === 'live') && a1.private.secret === 'ANN-WORD' && a2.private.secret === 'ANN-WORD' && b.private.secret === 'BOB-WORD', 'every connection to recover with its own data', 20000);
+    expect(same(c.private, {}) && c.observer === true, 'the observer is still one, with nothing');
+    expect(!bobFrames.join().includes('ANN-WORD') && !catFrames.join().includes('ANN-WORD'), 'and still nothing of it went to the others');
+
+    // And private patches keep coming on the new process
+    await a1.send({ type: 'secretKey', key: 'more', value: 7 });
+    await until(() => a2.private.more === 7, 'the second tab to hear of a change after the restart');
+    pass('private and observers');
+  },
+
+  'a guest who owns a game is sent their own data over a real socket, and an account in it is not': async ({ pass }) => {
+    await kempoDb.insert(schema.group).values({ name: 'system:Guests', description: 'Every guest', owner: 'system', createdAt: new Date() }).onConflictDoNothing();
+    await kempoDb.insert(schema.groupPermission).values({ id: randomUUID(), groupName: 'system:Guests', permissionName: 'game:play', createdAt: new Date() }).onConflictDoNothing();
+    try {
+      const page = await fetch(`${base()}/login`, { headers: { Accept: 'text/html' } });
+      const guestCookie = (page.headers.get('set-cookie') || '').match(/kempo_guest=([^;]+)/)?.[1];
+      expect(guestCookie, 'opening a page gave the visitor a guest cookie');
+      const zed = { name: 'guest', guestCookie, id: guestPublicId(guestCookie) };
+      const bob = await player('bob');
+
+      const { game } = ok(await api(zed, 'POST', '/games', { type: WATCHED, name: 'Guest owned' }), 'the guest creating');
+      ok(await api(bob, 'POST', '/join', { code: game.code }), 'bob joining');
+      const z = (await open(zed, game.id)).connection;
+      const b = (await open(bob, game.id)).connection;
+      await z.send({ type: 'secret', value: 'ZED-WORD' });
+      await until(() => z.private.secret === 'ZED-WORD', 'the guest to hold their secret');
+      await wait(150);
+      expect(z.userId === zed.id && same(b.private, {}), 'the guest holds it under their public id and the account holds nothing');
+      expect(!JSON.stringify(b).includes('ZED-WORD') && !JSON.stringify(z).includes(zed.guestCookie), 'nothing of it is in the other\'s connection, and no token in the guest\'s');
+    } finally {
+      await kempoDb.delete(schema.groupPermission).where(eq(schema.groupPermission.groupName, 'system:Guests')).catch(() => {});
+    }
+    pass('guest private');
   },
 
   'two players opening the same game share one session and one channel': async ({ pass }) => {

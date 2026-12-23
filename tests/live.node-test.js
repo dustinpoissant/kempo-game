@@ -4,9 +4,10 @@ import {
   databaseReachable, skipped, install, uninstall, purgeData, makeUser, installHooks, removeHooks, hookLog,
   expect, until, wait, FIXTURE, db, kempoGame, kempoGamePlayer,
 } from './helpers/harness.js';
-import { fakeClock, fakeRealtime } from './helpers/fakes.js';
 import { createGame, invitePlayer, acceptInvite } from '../sdk.js';
+import { fakeClock, fakeRealtime } from './helpers/fakes.js';
 import Manager from '../server/utils/live/Manager.js';
+import { ok, rows, thrown, boot, finish } from './helpers/play.js';
 import { applyChanges } from '../public/utils/changes.js';
 
 /*
@@ -22,69 +23,6 @@ const RACE = `${FIXTURE}:click-race`;
 const CROWD = `${FIXTURE}:crowd`;
 const TURNS = `${FIXTURE}:turns`;
 const PLAIN = `${FIXTURE}:plain`;
-
-const ok = ([error, data], what) => {
-  expect(error === null, `${what} should succeed, got ${JSON.stringify(error)}`);
-  return data;
-};
-
-const rows = async (gameId) => (await db.select().from(kempoGame).where(eq(kempoGame.id, gameId)))[0];
-
-const thrown = async (promise) => {
-  try {
-    await promise;
-    return null;
-  } catch(error) {
-    return error;
-  }
-};
-
-/*
-  Builds a game with `count` players who have all accepted, starts it, and hands back what a test needs.
-*/
-const boot = async ({ type = RACE, count = 2, settings, extra = {} } = {}) => {
-  await purgeData();
-  const clock = fakeClock();
-  const realtime = fakeRealtime();
-  const errors = [];
-  const manager = new Manager({ realtime, timers: clock, now: clock.now, log: { error: message => errors.push(message) }, ...extra });
-
-  const users = [];
-  for(let i = 0; i < count; i++) users.push(await makeUser(`p${i}`));
-  const { game } = ok(await createGame({ ownerId: users[0].id, type, name: 'Test game', settings }), 'creating the game');
-  for(const user of users.slice(1)){
-    ok(await invitePlayer({ gameId: game.id, userId: user.id, invitedBy: users[0].id }), 'inviting');
-    ok(await acceptInvite({ gameId: game.id, userId: user.id }), 'accepting');
-  }
-
-  const live = ok(await manager.start(game.id), 'starting the game');
-  const channel = live.channel;
-  const options = () => realtime.channels.get(channel);
-
-  const play = {
-    manager, clock, realtime, errors, users, game, live, channel,
-    connect: async (user, connectionId = `c-${user.id}`) => {
-      // What core does: authorize on subscribe, then tell hooks the subscription was granted
-      const allowed = await options().authorize({ user: { id: user.id }, channel });
-      expect(allowed === true, `${user.name} should be allowed to subscribe`);
-      await manager.connected({ channel, userId: user.id, connectionId });
-      return connectionId;
-    },
-    disconnect: (user, connectionId = `c-${user.id}`) => manager.disconnected({ channel, userId: user.id, connectionId }),
-    send: (user, data, connectionId = `c-${user.id}`) => options().onMessage({ user: { id: user.id, name: user.name }, data, connectionId }),
-    click: (user, times = 1) => Promise.all(Array.from({ length: times }, () => play.send(user, { t: 'input', input: { type: 'click' } }))),
-    snapshot: user => play.send(user, { t: 'sync' }),
-    patches: () => realtime.patches(channel),
-    row: () => rows(game.id),
-    settle: async () => { await wait(20); },
-  };
-  return play;
-};
-
-const finish = async (play) => {
-  await play.manager.shutdown();
-  expect(play.errors.length === 0, `the manager logged errors: ${play.errors.join(' | ')}`);
-};
 
 const suite = () => ({
   'a game goes live with one process-scoped channel that only its players may join': async ({ pass }) => {

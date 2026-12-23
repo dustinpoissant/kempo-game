@@ -4,6 +4,24 @@ All notable changes to `kempo-game` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Private per-player data.** `session.player(id).data`, which was saved with the game and never synced, is now synced to its owner and to nobody else. A player's snapshot has `private` and `pv` (its version); changes are sent as `{ game, t: 'private', pv, changes }` directly to that player's connections on the game's channel (every open tab, found through the realtime hub so a tab that has only just subscribed is included), never published on the channel, and queued behind what is published so they arrive in the order they were made. A change to `data` alone makes the game dirty and is saved. In the browser, `game.private`, `game.pv` and `game.onPrivate(fn)`: a gap in `pv` fetches a snapshot, and every reconnect and restart restores the document. A player who leaves or is removed loses their data with their place.
+- **Observers.** A person can join a game to watch: `joinByCode(code, { observe: true })` (browser SDK), `joinByCode({ code, userId, observe: true })` (server SDK) and `POST /game/api/join` with `{ code, observe: true }`. An observer is a `kempoGamePlayer` row with `role: 'observer'`, signed-in users and guests alike. They take no seat: `maxPlayers`, `minPlayers`, fullness, `seatsTaken`, invitations and the QR code's "full" check count players only. They receive the shared documents and no private data, are listed in the roster with `role: 'observer'`, and cannot send input or save (`403`, "Observers cannot play", refused by the engine before the rules run).
+- Game type options `maxObservers` (default 0: the type allows no observers; `409` "This game does not allow observers" / "This game has enough observers") and `watchUrl` (like `joinUrl`, with `{code}`).
+- `session.observers` (read-only, frozen, no `data`). `session.players` lists players only and `session.player(id)` is `null` for an observer. `onConnect` and `onDisconnect` are not called for observers.
+- Hooks `game:observer_joined` and `game:observer_left` (used instead of `game:player_joined` and `game:player_left` for an observer); `game:before_join` has `stage: 'observe'` and an `observer` flag.
+- `GET /game/api/games/:id/qr?watch=1` draws the type's `watchUrl` (`404` when it has none or allows no observers), and is not refused when the game is full. `listGames` entries have `observerCount`, and `membership.role` is `observer` for a watched game. `GET /game/api/types` has `maxObservers` and `watchUrl`. The snapshot's `info` has `maxObservers`. `<k-game-lobby>` lists a watched game as "Watching" with a Watch link and Leave, and no code or invitation.
+- `GameConnection.observer`.
+
+### Changed
+
+- A game with only observers connected counts as empty: they do not cancel the idle end, restart it or start the tick.
+- `removeAfterSeconds` also removes an observer who has been away that long (announced as `game:observer_left`, reason `absent`).
+- The roster of a game whose type allows observers can have entries with `role: 'observer'`.
+- `game:player_left` for an absent player now carries `type`, as documented (it was missing).
+- When a guest logs in, the better of the two places is kept (owner, then player, then observer), and an observer's place never replaces an invitation. When a guest's game owner is deleted, ownership goes to the longest-standing player, never an observer.
+
 ### Removed
 
 - **Nicknames.** `setNickname` and `cleanNickname` (server SDK), `setNickname` (browser SDK), `POST /game/api/nickname`, the `nickname` field of `GET /game/api/me`, and the `kempoGameProfile` table. A person's name is their display name in kempo-profiles now.

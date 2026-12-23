@@ -6,7 +6,7 @@ import getManager from '../live/getManager.js';
 import { findNames } from './people.js';
 import {
   findGame, findGameByCode, findPlayers, findPlayer, findGamesForUser, findAllGames, countOwnedGames,
-  insertGame, insertInvite, seatPlayer, updatePlayer, deletePlayer, updateGame, deleteGameRows,
+  insertGame, insertInvite, seatPlayer, seatObserver, updatePlayer, deletePlayer, updateGame, deleteGameRows,
 } from './store.js';
 
 /*
@@ -20,6 +20,13 @@ import {
 */
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/*
+  Observers are people who joined to watch. They are rows in the same table with the role `observer`, and they take no seat: every
+  count of "how many players", "is it full" and "how many seats are taken" is made over `seats(rows)`, which leaves them out.
+*/
+const isObserver = row => row.role === 'observer';
+const seats = rows => rows.filter(row => !isObserver(row));
 
 const notify = async (event, data) => {
   try {
@@ -164,9 +171,10 @@ export const listGames = async ({ userId } = {}) => {
     games.push({
       ...summary(game),
       membership: { role: membership.role, status: membership.status, invitedBy: membership.invitedBy, invitedAt: membership.invitedAt },
-      playerCount: players.filter(player => player.status === 'joined').length,
+      playerCount: seats(players).filter(player => player.status === 'joined').length,
       // Joined and invited together: a pending invitation holds its seat, so this is what decides whether the game is full
-      seatsTaken: players.filter(player => player.status === 'joined' || player.status === 'invited').length,
+      seatsTaken: seats(players).filter(player => player.status === 'joined' || player.status === 'invited').length,
+      observerCount: players.filter(player => isObserver(player) && player.status === 'joined').length,
       live: Boolean(manager.get(game.id)),
     });
   }
@@ -179,7 +187,7 @@ export const listAllGames = async ({ limit, offset } = {}) => {
   const games = [];
   for(const row of rows){
     const players = await findPlayers(row.id);
-    games.push({ ...summary(row), playerCount: players.filter(player => player.status === 'joined').length, live: Boolean(manager.get(row.id)) });
+    games.push({ ...summary(row), playerCount: seats(players).filter(player => player.status === 'joined').length, live: Boolean(manager.get(row.id)) });
   }
   return [null, { games }];
 };
@@ -250,10 +258,11 @@ export const invitePlayer = async ({ gameId, userId, email, invitedBy } = {}) =>
 
   const players = await findPlayers(gameId);
   const existing = players.find(player => player.userId === target);
+  if(existing && existing.status === 'joined' && isObserver(existing)) return [{ code: 409, msg: 'That user is watching this game, and has to leave it before they can be invited to play' }, null];
   if(existing && existing.status === 'joined') return [{ code: 409, msg: 'That user is already in this game' }, null];
   if(existing && existing.status === 'invited') return [{ code: 409, msg: 'That user has already been invited' }, null];
 
-  const taken = players.filter(player => player.status === 'joined' || player.status === 'invited').length;
+  const taken = seats(players).filter(player => player.status === 'joined' || player.status === 'invited').length;
   if(taken >= definition.maxPlayers) return [{ code: 409, msg: `This game is full (${definition.maxPlayers} players)` }, null];
 
   const player = existing
@@ -276,11 +285,11 @@ export const acceptInvite = async ({ gameId, userId } = {}) => {
   if(!definition) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];
 
   const players = await findPlayers(gameId);
-  if(players.filter(player => player.status === 'joined').length >= definition.maxPlayers){
+  if(seats(players).filter(player => player.status === 'joined').length >= definition.maxPlayers){
     return [{ code: 409, msg: 'This game is full' }, null];
   }
 
-  const refusal = await guard('game:before_join', { gameId, type: row.type, userId, stage: 'accept' });
+  const refusal = await guard('game:before_join', { gameId, type: row.type, userId, stage: 'accept', observer: false });
   if(refusal) return [refusal, null];
 
   const player = await updatePlayer(gameId, userId, { status: 'joined', joinedAt: new Date() });
@@ -295,7 +304,7 @@ export const acceptInvite = async ({ gameId, userId } = {}) => {
   Someone who was invited, or who declined, is simply seated. The same guard as accepting an invitation applies, and a
   full game is a 409.
 */
-export const joinByCode = async ({ code, userId, guestSessionId } = {}) => {
+export const joinByCode = async ({ code, userId, guestSessionId, observe = false } = {}) => {
   if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
   const normalised = normaliseCode(code);
   if(!normalised) return [{ code: 400, msg: 'That is not a game code. A code is six letters and numbers' }, null];
@@ -310,13 +319,25 @@ export const joinByCode = async ({ code, userId, guestSessionId } = {}) => {
     if(userError) return [userError.code === 404 ? { code: 404, msg: 'User not found' } : userError, null];
   }
 
+  /*
+    A player is a player and an observer is an observer: neither becomes the other without leaving first. Someone who is already in
+    gets their place back unchanged when asking for the same or for observing (so a link opened twice, or a TV page opened by
+    someone who is playing, is harmless), and is told so when a watcher asks to play.
+  */
   const existing = await findPlayer(row.id, userId);
-  if(existing?.status === 'joined') return [null, { game: summary(row), player: playerShape(existing, await findNames([existing])), joined: false }];
+  if(existing?.status === 'joined'){
+    if(isObserver(existing) && observe !== true){
+      return [{ code: 409, msg: 'You are watching this game. Leave it before you join to play' }, null];
+    }
+    return [null, { game: summary(row), player: playerShape(existing, await findNames([existing])), joined: false }];
+  }
 
   const definition = await getType(row.type);
   if(!definition) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];
 
-  const refusal = await guard('game:before_join', { gameId: row.id, type: row.type, userId, stage: 'accept' });
+  if(observe === true) return joinAsObserver({ row, definition, existing, userId, guest });
+
+  const refusal = await guard('game:before_join', { gameId: row.id, type: row.type, userId, stage: 'accept', observer: false });
   if(refusal) return [refusal, null];
 
   const player = await seatPlayer({ gameId: row.id, userId, maxPlayers: definition.maxPlayers, guest });
@@ -324,6 +345,25 @@ export const joinByCode = async ({ code, userId, guestSessionId } = {}) => {
 
   await getManager().refresh(row.id);
   await notify('game:player_joined', { gameId: row.id, type: row.type, userId });
+  return [null, { game: summary(row), player: playerShape(player, await findNames([player])), joined: true }];
+};
+
+/*
+  Joining to watch. No seat is taken or needed (so a game that is full can still be watched), only a type that allows observers and
+  room among them. Someone holding an invitation to play has to answer it first, rather than have it quietly turned into something else.
+*/
+const joinAsObserver = async ({ row, definition, existing, userId, guest }) => {
+  if(!definition.maxObservers) return [{ code: 409, msg: 'This game does not allow observers' }, null];
+  if(existing?.status === 'invited') return [{ code: 409, msg: 'You have been invited to play this game: accept or decline the invitation first' }, null];
+
+  const refusal = await guard('game:before_join', { gameId: row.id, type: row.type, userId, stage: 'observe', observer: true });
+  if(refusal) return [refusal, null];
+
+  const player = await seatObserver({ gameId: row.id, userId, maxObservers: definition.maxObservers, guest });
+  if(!player) return [{ code: 409, msg: 'This game has enough observers' }, null];
+
+  await getManager().refresh(row.id);
+  await notify('game:observer_joined', { gameId: row.id, type: row.type, userId });
   return [null, { game: summary(row), player: playerShape(player, await findNames([player])), joined: true }];
 };
 
@@ -349,7 +389,7 @@ export const removePlayer = async ({ gameId, userId, actorId } = {}) => {
 
   await deletePlayer(gameId, userId);
   await getManager().refresh(gameId);
-  await notify('game:player_left', { gameId, type: row.type, userId, reason: actorId && actorId !== userId ? 'removed' : 'left' });
+  await notify(isObserver(membership) ? 'game:observer_left' : 'game:player_left', { gameId, type: row.type, userId, reason: actorId && actorId !== userId ? 'removed' : 'left' });
   return [null, { removed: true }];
 };
 
@@ -362,7 +402,7 @@ export const transferOwnership = async ({ gameId, toUserId, actorId } = {}) => {
   if(toUserId === row.ownerId) return [{ code: 409, msg: 'That user already owns this game' }, null];
 
   const target = await findPlayer(gameId, toUserId);
-  if(!target || target.status !== 'joined') return [{ code: 409, msg: 'A game can only be transferred to a player who has joined it' }, null];
+  if(!target || target.status !== 'joined' || isObserver(target)) return [{ code: 409, msg: 'A game can only be transferred to a player who has joined it' }, null];
 
   await updatePlayer(gameId, row.ownerId, { role: 'player' });
   await updatePlayer(gameId, toUserId, { role: 'owner' });
@@ -388,7 +428,7 @@ export const joinGame = async ({ gameId, userId } = {}) => {
   const membership = await findPlayer(gameId, userId);
   if(!membership || membership.status !== 'joined') return [{ code: 403, msg: 'You are not a player in this game' }, null];
 
-  const refusal = await guard('game:before_join', { gameId, type: row.type, userId, stage: 'play' });
+  const refusal = await guard('game:before_join', { gameId, type: row.type, userId, stage: 'play', observer: isObserver(membership) });
   if(refusal) return [refusal, null];
 
   const [error, live] = await getManager().start(gameId);

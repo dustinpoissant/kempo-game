@@ -101,7 +101,8 @@ export const seatPlayer = async ({ gameId, userId, maxPlayers, guest = null }) =
     await transaction.select({ id: kempoGame.id }).from(kempoGame).where(eq(kempoGame.id, gameId)).for('update');
 
     const rows = await transaction.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.gameId, gameId));
-    if(rows.filter(row => row.status === 'joined').length >= maxPlayers) return false;
+    // Observers take no seat
+    if(rows.filter(row => row.status === 'joined' && row.role !== 'observer').length >= maxPlayers) return false;
 
     const existing = rows.find(row => row.userId === userId);
     if(existing){
@@ -112,6 +113,37 @@ export const seatPlayer = async ({ gameId, userId, maxPlayers, guest = null }) =
     } else {
       await transaction.insert(kempoGamePlayer).values({
         id: newId(), gameId, userId, role: 'player', status: 'joined',
+        invitedBy: null, invitedAt: now, joinedAt: now, data: {},
+        guestSessionId: guest?.sessionId || null,
+      });
+    }
+    return true;
+  });
+  return seated ? findPlayer(gameId, userId) : null;
+};
+
+/*
+  Seats someone who joined to watch, if there is room among the observers. The same lock as `seatPlayer`, so two people arriving for
+  the last place cannot both get it. No seat is counted or needed. Returns the row, or null when the game has enough observers.
+  Someone who had declined an invitation is turned into an observer; the caller has already dealt with a joined or invited row.
+*/
+export const seatObserver = async ({ gameId, userId, maxObservers, guest = null }) => {
+  const now = new Date();
+  const seated = await db.transaction(async transaction => {
+    await transaction.select({ id: kempoGame.id }).from(kempoGame).where(eq(kempoGame.id, gameId)).for('update');
+
+    const rows = await transaction.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.gameId, gameId));
+    if(rows.filter(row => row.status === 'joined' && row.role === 'observer').length >= maxObservers) return false;
+
+    const existing = rows.find(row => row.userId === userId);
+    if(existing){
+      await transaction
+        .update(kempoGamePlayer)
+        .set({ role: 'observer', status: 'joined', joinedAt: now, ...(guest ? { guestSessionId: guest.sessionId } : {}) })
+        .where(and(eq(kempoGamePlayer.gameId, gameId), eq(kempoGamePlayer.userId, userId)));
+    } else {
+      await transaction.insert(kempoGamePlayer).values({
+        id: newId(), gameId, userId, role: 'observer', status: 'joined',
         invitedBy: null, invitedAt: now, joinedAt: now, data: {},
         guestSessionId: guest?.sessionId || null,
       });

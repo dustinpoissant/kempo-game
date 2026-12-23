@@ -18,7 +18,40 @@ export const onConnect = ({ session, player }) => {
   session.live.connects++;
 };
 
+/* The tests count what the rules were asked, to prove that an input refused by the engine never reached them */
+const COUNTS = Symbol.for('kempo.game.test.rules');
+const count = (name) => {
+  const counts = (globalThis[COUNTS] ||= {});
+  counts[name] = (counts[name] || 0) + 1;
+};
+
+export const onDisconnect = () => count('onDisconnect');
+
 export const onInput = ({ session, player, input }) => {
+  count('onInput');
+
+  /* Private data: what is written to a player's own `data` reaches that player and nobody else */
+  if(input?.type === 'secret'){
+    session.player(player.id).data.secret = input.value;
+    return { ok: true };
+  }
+  if(input?.type === 'secretKey'){
+    session.player(player.id).data[input.key] = input.value;
+    return { ok: true };
+  }
+  if(input?.type === 'clearSecret'){
+    delete session.player(player.id).data.secret;
+    return { ok: true };
+  }
+  if(input?.type === 'who'){
+    return { players: session.players.map(entry => entry.id), observers: session.observers.map(entry => entry.id), hasData: session.players.map(entry => 'data' in entry) };
+  }
+  if(input?.type === 'whisperPrivate'){
+    // A rule that tells one player something through an event, as the existing whisper does
+    session.emit('whisper', { text: session.player(player.id).data.secret }, { to: player.id });
+    return { ok: true };
+  }
+
   if(input?.type === 'trackTicks'){
     session.live.trackTicks = true;
     return { ok: true };

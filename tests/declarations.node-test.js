@@ -45,7 +45,7 @@ export default {
     for(const text of texts.values()){
       for(const match of text.matchAll(/['"`](game:[a-z_:]+)['"`]/g)){
         // Hook events share the prefix; they are never checked as permissions
-        if(/game:(created|deleted|player_|started|ended|saved|before_|ownership_)/.test(match[1])) continue;
+        if(/game:(created|deleted|player_|observer_|started|ended|saved|before_|ownership_)/.test(match[1])) continue;
         used.add(match[1]);
       }
     }

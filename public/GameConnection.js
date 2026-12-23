@@ -7,6 +7,11 @@ import { applyChanges } from './utils/changes.js';
   each changes, and sends the player's input. It is built on a realtime client handed to it, which is what
   lets it be exercised in Node against a real server as well as in a browser.
 
+  A fourth document, `private`, is this player's own data (`session.player(id).data` on the server): it is in
+  this player's snapshot and nobody else's, and its changes arrive as direct messages to this player's
+  connections alone, never on the channel. It has a version of its own, `pv`, handled exactly like `v`. Someone
+  who is only watching (an observer) has no `private` document: it stays `{}` and never changes.
+
   Staying in step:
     - Subscribing is followed by a request for a snapshot, and again after every reconnect, so a player
       who was offline never has to work out what they missed.
@@ -27,7 +32,8 @@ export default class GameConnection {
   #stopDirect;
   #syncing = false;
   #held = [];
-  #listeners = { state: new Set(), live: new Set(), players: new Set(), event: new Set(), status: new Set(), settings: new Set(), closed: new Set(), error: new Set() };
+  #heldPrivate = [];
+  #listeners = { state: new Set(), live: new Set(), players: new Set(), private: new Set(), event: new Set(), status: new Set(), settings: new Set(), closed: new Set(), error: new Set() };
   #resolveReady;
   #rejectReady;
   #status = 'connecting';
@@ -40,10 +46,12 @@ export default class GameConnection {
     this.gameId = gameId;
     this.channel = channel;
     this.v = -1;
+    this.pv = -1;
     this.info = null;
     this.state = {};
     this.live = {};
     this.players = {};
+    this.private = {};
     this.userId = null;
 
     this.ready = new Promise((resolve, reject) => {
@@ -55,7 +63,9 @@ export default class GameConnection {
 
     this.#subscribe();
     this.#stopDirect = realtime.onDirect(data => {
-      if(data?.game === this.gameId && data.t === 'event') this.#emit('event', { name: data.name, data: data.data, private: true });
+      if(data?.game !== this.gameId) return;
+      if(data.t === 'event') this.#emit('event', { name: data.name, data: data.data, private: true });
+      if(data.t === 'private') this.#receivedPrivate(data);
     });
   }
 
@@ -66,6 +76,8 @@ export default class GameConnection {
   onState = listener => this.#listen('state', listener);
   onLive = listener => this.#listen('live', listener);
   onPlayers = listener => this.#listen('players', listener);
+  /* This player's own data changed (or was replaced by a snapshot). Called with the document and `{ changes }` or `{ snapshot: true }` */
+  onPrivate = listener => this.#listen('private', listener);
   onSettings = listener => this.#listen('settings', listener);
   onStatus = listener => this.#listen('status', listener);
   onClosed = listener => this.#listen('closed', listener);
@@ -83,6 +95,9 @@ export default class GameConnection {
   };
 
   get status(){ return this.#status; }
+
+  /* True for someone who joined to watch: they receive the shared documents, have no private data and cannot send input */
+  get observer(){ return this.players[this.userId]?.role === 'observer'; }
 
   /*
     Acting
@@ -141,6 +156,7 @@ export default class GameConnection {
     if(this.#syncing) return;
     this.#syncing = true;
     this.#held = [];
+    this.#heldPrivate = [];
 
     try {
       const snapshot = await this.#realtime.send(this.channel, { t: 'sync' });
@@ -150,16 +166,23 @@ export default class GameConnection {
       this.state = snapshot.state;
       this.live = snapshot.live;
       this.players = snapshot.players;
+      // An observer's snapshot has neither: nothing of anybody's is ever shown to them in its place
+      this.private = snapshot.private ?? {};
+      this.pv = snapshot.pv ?? 0;
       this.#syncing = false;
 
       const held = this.#held.sort((a, b) => a.v - b.v);
       this.#held = [];
       for(const patch of held) this.#apply(patch);
+      const heldPrivate = this.#heldPrivate.sort((a, b) => a.pv - b.pv);
+      this.#heldPrivate = [];
+      for(const patch of heldPrivate) this.#applyPrivate(patch);
 
       this.#setStatus('live');
       this.#emit('state', this.state, { snapshot: true });
       this.#emit('live', this.live, { snapshot: true });
       this.#emit('players', this.players, { snapshot: true });
+      this.#emit('private', this.private, { snapshot: true });
       this.#resolveReady(this);
     } catch(error) {
       this.#syncing = false;
@@ -210,6 +233,28 @@ export default class GameConnection {
       this.players = applyChanges(this.players, patch.players);
       this.#emit('players', this.players, { changes: patch.players });
     }
+  };
+
+  #receivedPrivate = (data) => {
+    if(this.#syncing){
+      this.#heldPrivate.push(data);
+      return;
+    }
+    this.#applyPrivate(data);
+  };
+
+  /* The same rule as for `v`: the next is applied, one already seen is ignored, a gap asks for a snapshot */
+  #applyPrivate = (patch) => {
+    if(!Number.isInteger(patch.pv) || !Array.isArray(patch.changes)) return;
+    if(patch.pv <= this.pv) return;
+    if(patch.pv !== this.pv + 1){
+      this.#sync();
+      return;
+    }
+
+    this.pv = patch.pv;
+    this.private = applyChanges(this.private, patch.changes);
+    this.#emit('private', this.private, { changes: patch.changes });
   };
 
   #failed = async (error) => {
