@@ -58,10 +58,12 @@ export const listTypes = () => request('/types');
 export const listGames = () => request('/games');
 export const getGame = gameId => request(`/games/${enc(gameId)}`);
 export const createGame = ({ type, name, settings }) => request('/games', json('POST', { type, name, settings }));
-/* Who this is: { id, name, guest, canPlay, nickname }. A guest's id is their public guest id, never their token. */
+/*
+  Who this is: { id, name, guest, canPlay, username, avatarUrl }. `name` is the display name kempo-profiles shows for them,
+  `username` is null for a guest. A guest's id is their public guest id, never their token. To change the name, use
+  kempo-profiles' browser SDK (/profile/sdk.js).
+*/
 export const whoAmI = () => request('/me');
-/* Sets what this player is called in every game. An empty string clears it. Not unique. */
-export const setNickname = nickname => request('/nickname', json('POST', { nickname }));
 export const updateGame = (gameId, { name, settings }) => request(`/games/${enc(gameId)}`, json('PATCH', { name, settings }));
 export const deleteGame = gameId => request(`/games/${enc(gameId)}`, { method: 'DELETE' });
 

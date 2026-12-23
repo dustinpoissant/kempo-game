@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from 'kempo/server/sdk.js';
 import { newCode } from './server/utils/games/code.js';
+import moveNicknames from './server/install/nicknames.js';
 
 /*
   The things kempo cannot do from the schema: indexes, a column added after a table already existed, and the
@@ -32,12 +33,6 @@ export default async () => {
     await db.execute(sql`CREATE INDEX IF NOT EXISTS "kempoGamePlayerByGuest" ON "kempoGamePlayer" ("guestSessionId")`);
   }
 
-  // Nicknames: a table of its own, so a player's nickname is the same in every game. Declared in the schema, so kempo creates
-  // it; this only adds the index for guests that the schema cannot.
-  if(!(await present('kempoGameProfile')).has('kempoGameProfileByGuest')){
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS "kempoGameProfileByGuest" ON "kempoGameProfile" ("guestSessionId")`);
-  }
-
   // Game codes, added in 0.2.0
   const columns = new Set((await db.execute(sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'kempoGame'`)).map(row => row.column_name));
   if(!columns.has('code')) await db.execute(sql`ALTER TABLE "kempoGame" ADD COLUMN IF NOT EXISTS "code" text`);
@@ -59,4 +54,7 @@ export default async () => {
       }
     }
   }
+
+  // 0.3.0: names come from kempo-profiles. Nicknames chosen under 0.2.0 become display names, then the old table goes.
+  await moveNicknames();
 };

@@ -1,8 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, sql, asc, desc } from 'drizzle-orm';
-import { db, schema } from 'kempo/server/sdk.js';
-import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../../db/schema.js';
-import { isGuestId } from 'kempo/server/sdk.js';
+import { db } from 'kempo/server/sdk.js';
+import { kempoGame, kempoGamePlayer } from '../../db/schema.js';
 import { newCode } from './code.js';
 
 /*
@@ -11,6 +10,9 @@ import { newCode } from './code.js';
 */
 
 export const newId = () => randomUUID();
+
+// Postgres reports a unique index violation as 23505, on the error or on its cause depending on the driver
+const isUniqueViolation = error => (error?.cause?.code || error?.code) === '23505';
 
 export const findGame = async (gameId) => {
   if(!gameId) return null;
@@ -65,65 +67,8 @@ export const countOwnedGames = async (ownerId) => {
   return row.n;
 };
 
-/*
-  Names for a set of user ids: the account's name. Only what a screen needs to draw a player; never an email or
-  anything else, so nothing here can leak into a payload meant for other players.
-*/
-export const findUserNames = async (userIds) => {
-  const names = new Map();
-  const ids = [...new Set(userIds.filter(id => !isGuestId(id)))];
-  if(!ids.length) return names;
-  const rows = await db
-    .select({ id: schema.user.id, name: schema.user.name })
-    .from(schema.user)
-    .where(inArray(schema.user.id, ids));
-  for(const row of rows) names.set(row.id, row.name);
-  return names;
-};
-
-/* The nickname each of these players has chosen, by id. Players without one are not in the map. */
-export const findNicknames = async (ids) => {
-  const nicknames = new Map();
-  const unique = [...new Set(ids)];
-  if(!unique.length) return nicknames;
-  const rows = await db
-    .select({ id: kempoGameProfile.id, nickname: kempoGameProfile.nickname })
-    .from(kempoGameProfile)
-    .where(inArray(kempoGameProfile.id, unique));
-  for(const row of rows){
-    if(row.nickname) nicknames.set(row.id, row.nickname);
-  }
-  return nicknames;
-};
-
-export const setNicknameRow = async ({ id, guestSessionId, nickname }) => {
-  const now = new Date();
-  await db.insert(kempoGameProfile)
-    .values({ id, nickname, guestSessionId: guestSessionId || null, updatedAt: now })
-    .onConflictDoUpdate({ target: kempoGameProfile.id, set: { nickname, guestSessionId: guestSessionId || null, updatedAt: now } });
-};
-
-export const deleteProfile = (id) => db.delete(kempoGameProfile).where(eq(kempoGameProfile.id, id));
-
-/* Where a player is seated, in every game: so a nickname change can be shown in the games they are in. */
+/* Where a person is seated, in every game (invited ones too): so a change to how they are shown reaches the games they are in. */
 export const findPlacesOf = (userId) => db.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.userId, userId));
-
-/*
-  What each player is called, by id: their nickname if they chose one, otherwise their account's name, otherwise, for a
-  guest, "Guest" and four characters of their id, so two guests are never alike.
-*/
-export const guestDefaultName = (id) => `Guest ${id.slice(-4).toUpperCase()}`;
-
-export const findNames = async (rows) => {
-  const ids = [...new Set(rows.map(row => row.userId))];
-  const [accounts, nicknames] = await Promise.all([findUserNames(ids), findNicknames(ids)]);
-  const names = new Map();
-  for(const id of ids){
-    const name = nicknames.get(id) || accounts.get(id) || (isGuestId(id) ? guestDefaultName(id) : null);
-    if(name) names.set(id, name);
-  }
-  return names;
-};
 
 export const insertGame = async ({ id = newId(), type, name, ownerId, settings, state, guest = null }) => {
   const now = new Date();

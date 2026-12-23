@@ -1,17 +1,20 @@
 import { cp, rm, symlink, lstat, mkdir, writeFile } from 'fs/promises';
-import { execFileSync } from 'child_process';
+import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { sql, eq, like } from 'drizzle-orm';
-import { db, schema, installExtension, uninstallExtension, createUser, addUserToGroup, createHook, clearHandlerCache } from 'kempo/server/sdk.js';
-import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../../server/db/schema.js';
+import {
+  db, schema, installExtension, uninstallExtension, createUser, addUserToGroup, createHook, clearHandlerCache, setSetting, declaredValue,
+} from 'kempo/server/sdk.js';
+import { kempoGame, kempoGamePlayer } from '../../server/db/schema.js';
+import { seedDatabase } from './db.js';
 import { invalidateScopeCache } from 'kempo/server/utils/extensions/scopeCache.js';
 import { clearModuleCache } from '../../server/utils/types/types.js';
 import getManager from '../../server/utils/live/getManager.js';
 
 /*
-  What every suite that needs a real kempo needs: kempo-game and a test game installed the way a site
-  installs an extension (through kempo's own installExtension, so the declared permissions, groups,
+  What every suite that needs a real kempo needs: kempo-profiles (which kempo-game requires, so it goes in first), kempo-game and a
+  test game installed the way a site installs an extension (through kempo's own installExtension, so the declared permissions, groups,
   settings, hooks and tables are the ones a real install would create), and some users.
 
   It refuses to run against a database whose name does not end in `_test`. These helpers delete every
@@ -22,12 +25,14 @@ import getManager from '../../server/utils/live/getManager.js';
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 export const GAME_EXTENSION = 'kempo-game';
+export const PROFILES_EXTENSION = 'kempo-profiles';
 export const FIXTURE = 'kempo-game-test-click-race';
 export const PASSWORD = 'GameTest123!';
 
 const nodeModules = path.join(root, 'node_modules');
 const fixtureTarget = path.join(nodeModules, FIXTURE);
 const selfLink = path.join(nodeModules, GAME_EXTENSION);
+const profilesLink = path.join(nodeModules, PROFILES_EXTENSION);
 
 const databaseName = (process.env.DATABASE_URL || '').split('/').pop().split('?')[0];
 
@@ -65,11 +70,44 @@ const link = async () => {
   await symlink(root, selfLink, 'junction');
 };
 
+/*
+  kempo-profiles is a dependency, so it has to resolve from here the way it does on a site: as a package in node_modules, which
+  `npm run link:local` (a link to ../kempo-profiles) or CI's `npm install kempo-profiles@latest` provides. The games code imports
+  it, so it has to be there when a test file loads, before any install; it is therefore never removed, only made if it is missing.
+*/
+const linkProfiles = async () => {
+  if(await exists(profilesLink)) return;
+  await symlink(path.resolve(root, '..', 'kempo-profiles'), profilesLink, 'junction');
+};
+
+/*
+  kempo-profiles' settings, as the administrator changes them, and put back afterwards.
+*/
+const changedProfileSettings = new Set();
+
+export const setProfilesConfig = async (name, value) => {
+  const type = typeof value === 'boolean' ? 'boolean' : typeof value === 'number' ? 'number' : 'string';
+  changedProfileSettings.add(name);
+  await setSetting(PROFILES_EXTENSION, name, String(value), type, false, null);
+};
+
+export const resetProfilesConfig = async () => {
+  const config = createRequire(import.meta.url)(path.join(profilesLink, 'kempo-config.json'));
+  for(const name of changedProfileSettings){
+    const declared = config.settings.find(setting => setting.name === name);
+    await setSetting(PROFILES_EXTENSION, name, declaredValue(declared.value, declared.type), declared.type, false, declared.description);
+  }
+  changedProfileSettings.clear();
+};
+
 export const purgeData = async () => {
   await getManager().shutdown().catch(() => {});
   await db.delete(kempoGamePlayer).catch(() => {});
   await db.delete(kempoGame).catch(() => {});
-  await db.delete(kempoGameProfile).catch(() => {});
+  for(const table of ['kempoProfileAvatar', 'kempoProfileUsernameHold', 'kempoProfile']){
+    await db.execute(sql.raw(`DELETE FROM "${table}"`)).catch(() => {});
+  }
+  await resetProfilesConfig().catch(() => {});
 
   const users = await db.select().from(schema.user).where(like(schema.user.email, 'game-test-%@test.local'));
   for(const row of users){
@@ -81,7 +119,8 @@ export const purgeData = async () => {
 
 export const uninstall = async () => {
   await purgeData();
-  for(const name of [FIXTURE, GAME_EXTENSION]){
+  // What depends on something goes before it
+  for(const name of [FIXTURE, GAME_EXTENSION, PROFILES_EXTENSION]){
     await uninstallExtension({ name, purgeData: true }).catch(() => {});
   }
   await rm(fixtureTarget, { recursive: true, force: true }).catch(() => {});
@@ -91,22 +130,37 @@ export const uninstall = async () => {
   invalidateScopeCache();
 };
 
-export const install = async () => {
-  await uninstall();
-
+/*
+  Everything an install needs that is not an install: kempo's own groups, and the extensions and the test game on disk where kempo
+  looks for them.
+*/
+export const prepare = async () => {
   // kempo's own groups and permissions (system:Users and the rest). Every permission check reads them,
   // and a check without them is a 500. Idempotent.
-  execFileSync(process.execPath, [path.join(nodeModules, 'kempo', 'scripts', 'init-db.js')], { cwd: root, stdio: 'ignore' });
+  await seedDatabase();
   await mkdir(nodeModules, { recursive: true });
+  await linkProfiles();
   await link();
   await cp(path.join(root, 'tests', 'fixtures', 'click-race'), fixtureTarget, { recursive: true });
+};
 
-  for(const name of [GAME_EXTENSION, FIXTURE]){
-    const [error] = await installExtension({ name });
-    if(error) throw new Error(`could not install ${name}: ${error.msg}`);
-  }
+/* Installs these, in this order, the way a site does, and says what kempo answered for each: [[name, error], ...] */
+export const installAll = async (names) => {
+  const answers = [];
+  for(const name of names) answers.push([name, (await installExtension({ name }))[0]]);
   clearModuleCache();
   invalidateScopeCache();
+  return answers;
+};
+
+export const install = async () => {
+  await uninstall();
+  await prepare();
+
+  // kempo-profiles first: kempo refuses kempo-game until it is installed and enabled
+  for(const [name, error] of await installAll([PROFILES_EXTENSION, GAME_EXTENSION, FIXTURE])){
+    if(error) throw new Error(`could not install ${name}: ${error.msg}`);
+  }
 };
 
 /*
@@ -193,4 +247,4 @@ export const until = async (condition, description, timeout = 4000) => {
   throw new Error(`timed out waiting for ${description}`);
 };
 
-export { db, kempoGame, kempoGamePlayer, kempoGameProfile };
+export { db, kempoGame, kempoGamePlayer };

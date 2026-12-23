@@ -3,9 +3,9 @@ import { readConfig } from '../config/settings.js';
 import { getType, loadModule } from '../types/types.js';
 import { normaliseCode } from './code.js';
 import getManager from '../live/getManager.js';
+import { findNames } from './people.js';
 import {
-  findGame, findGameByCode, findPlayers, findPlayer, findGamesForUser, findAllGames, countOwnedGames, findNames,
-  findNicknames, setNicknameRow, findPlacesOf,
+  findGame, findGameByCode, findPlayers, findPlayer, findGamesForUser, findAllGames, countOwnedGames,
   insertGame, insertInvite, seatPlayer, updatePlayer, deletePlayer, updateGame, deleteGameRows,
 } from './store.js';
 
@@ -82,22 +82,7 @@ const playersOf = async (gameId) => {
   other player sees. The routes pass both that id and the guest's own token (`guestSessionId`), which is stored beside the
   player so the game can move to their account when they log in. The two have to agree and the guest has to exist, so no
   one can play as a guest id they do not hold.
-*/
-const MAX_NICKNAME = 30;
 
-/*
-  Nicknames. Blank clears one. Not unique: two players may have the same nickname. Returns [null, nickname-or-null].
-*/
-export const cleanNickname = (value) => {
-  if(value === undefined || value === null || value === '') return [null, null];
-  if(typeof value !== 'string') return [{ code: 400, msg: 'A nickname must be text' }, null];
-  const nickname = value.replace(/\s+/g, ' ').trim();
-  if(!nickname) return [null, null];
-  if(nickname.length > MAX_NICKNAME) return [{ code: 400, msg: `A nickname can be at most ${MAX_NICKNAME} characters` }, null];
-  return [null, nickname];
-};
-
-/*
   A guest is only ever given with its own token: the public id has to be the one that token makes, and the guest has to
   exist. Returns { sessionId } for a guest, null for a user.
 */
@@ -416,25 +401,6 @@ export const saveGame = async ({ gameId } = {}) => {
   const live = getManager().get(gameId);
   if(!live) return [{ code: 409, msg: 'Only a game that is running can be saved' }, null];
   return getManager().save(live, { reason: 'manual' });
-};
-
-/*
-  Sets what a player is called in every game. Anyone who may play can, signed in or a guest. The games they are in are
-  told, so a running game's roster shows the new name at once.
-*/
-export const setNickname = async ({ userId, guestSessionId, nickname } = {}) => {
-  if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
-  const [nicknameError, clean] = cleanNickname(nickname);
-  if(nicknameError) return [nicknameError, null];
-
-  const [guestError, guest] = await resolveGuest({ userId, guestSessionId });
-  if(guestError) return [guestError, null];
-
-  await setNicknameRow({ id: userId, guestSessionId: guest?.sessionId || null, nickname: clean });
-  for(const place of await findPlacesOf(userId)){
-    await getManager().refresh(place.gameId);
-  }
-  return [null, { nickname: clean }];
 };
 
 export const getSession = ({ gameId } = {}) => getManager().get(gameId)?.api || null;

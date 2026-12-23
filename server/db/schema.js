@@ -49,21 +49,6 @@ export const kempoGame = pgTable('kempoGame', {
   `data` is per-player data that is saved with the game: a level, an inventory, a spawn point. Like
   `state` it is a document this extension never reads.
 */
-/*
-  A player's nickname: what other players see them as. Not unique, and it belongs to the player rather than to a game, so it
-  is the same in every game. A row per player: `id` is a user's id, or a guest's public id, and `guestSessionId` is the
-  guest's own token (null for a user), which is what lets a guest's nickname move to their account on login and go when an
-  idle guest is removed. `nickname` is null when the player has not chosen one and sees their default name.
-*/
-export const kempoGameProfile = pgTable('kempoGameProfile', {
-  id: text('id').primaryKey(),
-  nickname: text('nickname'),
-  guestSessionId: text('guestSessionId'),
-  updatedAt: timestamp('updatedAt').notNull(),
-}, table => [
-  index('kempoGameProfileByGuest').on(table.guestSessionId),
-]);
-
 export const kempoGamePlayer = pgTable('kempoGamePlayer', {
   id: text('id').primaryKey(),
   gameId: text('gameId').notNull(),

@@ -1,6 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { guestPublicId } from 'kempo/server/sdk.js';
-import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../server/db/schema.js';
+import { kempoGame, kempoGamePlayer } from '../server/db/schema.js';
 
 /*
   A guest logged in or registered, and everything they own moves to their account. Kempo fires this inside the same
@@ -43,19 +43,6 @@ export default async ({ tx, guestSessionId, userId }) => {
       })
       .where(eq(kempoGamePlayer.id, existing.id));
     await tx.delete(kempoGamePlayer).where(eq(kempoGamePlayer.id, place.id));
-  }
-
-  // The nickname the guest chose comes too, unless the account already has one of its own
-  const [guestProfile] = await tx.select().from(kempoGameProfile).where(eq(kempoGameProfile.id, guestId)).limit(1);
-  if(guestProfile){
-    const [mine] = await tx.select().from(kempoGameProfile).where(eq(kempoGameProfile.id, userId)).limit(1);
-    if(!mine?.nickname && guestProfile.nickname){
-      const now = new Date();
-      await tx.insert(kempoGameProfile)
-        .values({ id: userId, nickname: guestProfile.nickname, guestSessionId: null, updatedAt: now })
-        .onConflictDoUpdate({ target: kempoGameProfile.id, set: { nickname: guestProfile.nickname, updatedAt: now } });
-    }
-    await tx.delete(kempoGameProfile).where(eq(kempoGameProfile.id, guestId));
   }
 
   if(owned.length){

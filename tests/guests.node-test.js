@@ -1,10 +1,11 @@
 import { randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import { createGuest, deleteGuest, mergeGuest, createSession, guestPublicId, db as kempoDb, schema } from 'kempo/server/sdk.js';
+import { updateProfile } from 'kempo-profiles/sdk';
 import {
-  databaseReachable, skipped, install, uninstall, purgeData, makeUser, expect, FIXTURE, db, kempoGame, kempoGamePlayer, kempoGameProfile,
+  databaseReachable, skipped, install, uninstall, purgeData, makeUser, expect, FIXTURE, db, kempoGame, kempoGamePlayer,
 } from './helpers/harness.js';
-import { createGame, getGame, listGames, invitePlayer, joinByCode, setNickname } from '../sdk.js';
+import { createGame, getGame, listGames, invitePlayer, joinByCode } from '../sdk.js';
 import { requirePlayer, requireSession } from '../server/utils/permissions/gate.js';
 
 /*
@@ -43,13 +44,13 @@ const grantGuests = async (permission) => {
 const revokeGuests = permission => kempoDb.delete(schema.groupPermission).where(and(eq(schema.groupPermission.groupName, 'system:Guests'), eq(schema.groupPermission.permissionName, permission)));
 
 const suite = () => ({
-  'a guest can start a game and join one, under a public id, with the name they chose': async ({ pass }) => {
+  'a guest can start a game and join one, under a public id, with the display name they chose': async ({ pass }) => {
     await purgeData();
     const ann = await makeUser('ann');
     const zed = await newGuest();
     const yan = await newGuest();
 
-    ok(await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: '  Zed   Z  ' }), 'a guest setting a nickname');
+    ok(await updateProfile({ personId: zed.id, guestSessionId: zed.token, displayName: '  Zed   Z  ' }), 'a guest choosing a display name');
     const { game } = ok(await createGame({ ownerId: zed.id, guestSessionId: zed.token, type: RACE, name: 'Guest game' }), 'a guest creating a game');
     expect(game.ownerId === zed.id && game.code, 'the owner is the guest\'s public id, and the game has a code');
 
@@ -95,10 +96,6 @@ const suite = () => ({
     const gone = await newGuest();
     await deleteGuest({ token: gone.token });
     refused(await createGame({ ownerId: gone.id, guestSessionId: gone.token, type: RACE, name: 'X' }), 404, 'a guest that no longer exists');
-    refused(await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: 'x'.repeat(31) }), 400, 'a nickname over 30 characters');
-    refused(await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: 42 }), 400, 'a nickname that is not text');
-    refused(await setNickname({ userId: zed.id, nickname: 'Zed' }), 400, 'a guest setting a nickname without its session');
-    ok(await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: '   ' }), 'a blank nickname clears it');
 
     // A user cannot be passed off as a guest id, nor a guest invited by id
     const { game } = ok(await createGame({ ownerId: ann.id, type: TURNS, name: 'Ann' }), 'a user\'s game');
@@ -112,7 +109,7 @@ const suite = () => ({
     const bob = await makeUser('bob');
     const zed = await newGuest();
 
-    await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: 'Zed' });
+    ok(await updateProfile({ personId: zed.id, guestSessionId: zed.token, displayName: 'Zed' }), 'the guest choosing a display name');
     const { game: owned } = ok(await createGame({ ownerId: zed.id, guestSessionId: zed.token, type: TURNS, name: 'Zed owns' }), 'a game the guest owns');
     const { game: joinedOne } = ok(await createGame({ ownerId: ann.id, type: TURNS, name: 'Ann owns' }), 'a game the guest joins');
     ok(await joinByCode({ code: joinedOne.code, userId: zed.id, guestSessionId: zed.token }), 'joining');
@@ -174,52 +171,6 @@ const suite = () => ({
     expect((await rowsOf(annsGame.id)).length === 1 && (await gameRow(annsGame.id)).ownerId === ann.id, 'a game the guest only played in loses the guest and nothing else');
     expect((await gameRow(yans.id)).ownerId === yan.id && (await rowsOf(yans.id)).length === 1, 'another guest\'s game is untouched');
     pass('expiry');
-  },
-
-  'nicknames: anyone who may play can set one, it is not unique, it follows them into their games, and a merge or an expiry moves or removes it': async ({ pass }) => {
-    await purgeData();
-    const ann = await makeUser('ann');
-    const bob = await makeUser('bob');
-    const zed = await newGuest();
-    const { game } = ok(await createGame({ ownerId: ann.id, type: TURNS, name: 'Nicknames' }), 'a game');
-    ok(await joinByCode({ code: game.code, userId: bob.id }), 'bob joining');
-    ok(await joinByCode({ code: game.code, userId: zed.id, guestSessionId: zed.token }), 'a guest joining');
-
-    const nameOf = async (id) => ok(await getGame({ gameId: game.id }), 'reading').players.find(player => player.userId === id).name;
-    expect(await nameOf(ann.id) === ann.name && await nameOf(bob.id) === bob.name, 'with no nickname, a user is called by their account\'s name');
-    expect(/^Guest [0-9A-F]{4}$/.test(await nameOf(zed.id)), 'a guest with no nickname is a numbered guest');
-
-    // Not unique: two players may choose the same one
-    ok(await setNickname({ userId: ann.id, nickname: '  Sam  ' }), 'ann choosing');
-    ok(await setNickname({ userId: bob.id, nickname: 'Sam' }), 'bob choosing the same');
-    ok(await setNickname({ userId: zed.id, guestSessionId: zed.token, nickname: 'Zed' }), 'a guest choosing');
-    expect(await nameOf(ann.id) === 'Sam' && await nameOf(bob.id) === 'Sam' && await nameOf(zed.id) === 'Zed', 'the nicknames show, and may match');
-    refused(await setNickname({ userId: ann.id, nickname: 'x'.repeat(31) }), 400, 'one over 30 characters');
-    refused(await setNickname({ userId: zed.id, guestSessionId: 'not-my-session', nickname: 'Zed' }), 400, 'a guest with someone else\'s session');
-
-    // Clearing it: the name a player sees is the account name again
-    ok(await setNickname({ userId: ann.id, nickname: '' }), 'clearing one');
-    expect(await nameOf(ann.id) === ann.name, 'a cleared nickname goes back to the account name');
-
-    // A guest's nickname moves to the account it merges into, unless that account has one of its own
-    const dee = await makeUser('dee');
-    ok(await mergeGuest({ guestSessionId: zed.token, userId: dee.id }), 'merging the guest into dee');
-    expect(await nameOf(dee.id) === 'Zed', 'dee, who had no nickname, takes the guest\'s');
-    const carl = await makeUser('carl');
-    ok(await setNickname({ userId: carl.id, nickname: 'Carl' }), 'carl choosing');
-    const yan = await newGuest();
-    ok(await setNickname({ userId: yan.id, guestSessionId: yan.token, nickname: 'Yan' }), 'a guest choosing');
-    ok(await mergeGuest({ guestSessionId: yan.token, userId: carl.id }), 'merging into carl');
-    const kept = await db.select().from(kempoGameProfile).where(eq(kempoGameProfile.id, carl.id));
-    expect(kept[0].nickname === 'Carl', 'carl keeps his own nickname over the guest\'s');
-    expect((await db.select().from(kempoGameProfile).where(eq(kempoGameProfile.id, yan.id))).length === 0, 'the guest\'s row is gone after the merge');
-
-    // An idle guest's nickname goes with them
-    const ian = await newGuest();
-    ok(await setNickname({ userId: ian.id, guestSessionId: ian.token, nickname: 'Ian' }), 'a guest choosing');
-    ok(await deleteGuest({ token: ian.token }), 'deleting the guest');
-    expect((await db.select().from(kempoGameProfile).where(eq(kempoGameProfile.id, ian.id))).length === 0, 'an expired guest\'s nickname is removed');
-    pass('nicknames');
   },
 
   'a guest may play only where the site gives guests game:play, and a restricted one never': async ({ pass }) => {

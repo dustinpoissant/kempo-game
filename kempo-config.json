@@ -1,6 +1,7 @@
 {
   "docs": "https://github.com/dustinpoissant/kempo-game#readme",
   "git": "https://github.com/dustinpoissant/kempo-game",
+  "dependencies": ["kempo-profiles"],
   "public-scope": "game",
   "schema": "./server/db/schema.js",
   "hooks": {
@@ -8,7 +9,8 @@
     "realtime:unsubscribed": "./hooks/realtime-unsubscribed.js",
     "guest:merged": "./hooks/guest-merged.js",
     "guest:merged:committed": "./hooks/guest-merged-committed.js",
-    "guest:expired": "./hooks/guest-expired.js"
+    "guest:expired": "./hooks/guest-expired.js",
+    "profiles:updated": "./hooks/profiles-updated.js"
   },
   "widgets": [
     {

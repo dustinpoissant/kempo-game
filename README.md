@@ -9,12 +9,13 @@ A generic multiplayer game layer for [kempo](https://github.com/dustinpoissant/k
 - **Saving.** On a timer (30 seconds by default, only when something changed), on request, and when the last player leaves.
 - **A backend SDK, hooks and a frontend SDK**, plus a lobby element and an admin page.
 
-It is built on kempo's realtime layer (kempo 4.4 or later) and needs nothing else.
+It is built on kempo's realtime layer (kempo 4.4 or later). The only other thing it needs is [kempo-profiles](https://github.com/dustinpoissant/kempo-profiles), which says what every player is called (see [Names](#names)).
 
 ## Contents
 
 - [How it fits together](#how-it-fits-together)
 - [Install](#install)
+- [Names](#names)
 - [Guests](#guests)
 - [Writing a game](#writing-a-game)
 - [The frontend](#the-frontend)
@@ -57,9 +58,38 @@ Nothing a client sends changes any of them directly. A client sends an **input**
 npm install kempo-game
 ```
 
-Then install it from **Admin, then Extensions**. It creates two tables (`kempoGame`, `kempoGamePlayer`), two permissions, two groups and five settings.
+**kempo-profiles is required.** Install it first (`npm install kempo-profiles`, then from **Admin, then Extensions**): kempo refuses to install or enable kempo-game until kempo-profiles is installed and enabled, and refuses to disable kempo-profiles while kempo-game is. See [Names](#names) for why.
+
+Then install kempo-game from **Admin, then Extensions**. It creates two tables (`kempoGame`, `kempoGamePlayer`), two permissions, two groups and five settings.
+
+Updating from a version that had nicknames (0.2.0)? See [Moving from nicknames](#moving-from-nicknames).
 
 Nobody can play until they hold `game:play` (a guest holds it through `system:Guests`, see [Guests](#guests)), which the **kempo-game:player** group grants. Add the people who should be able to play to it (or grant the permission from another group, which is how a paid tier would eventually work).
+
+## Names
+
+kempo-game keeps no names of its own. Every name a player is shown by comes from [kempo-profiles](https://github.com/dustinpoissant/kempo-profiles), which every site running kempo-game must also run: it gives each person a **display name** (guests too), a username, a picture and a stable card to draw them with, so a person is the same in every game, in chat and on their profile page.
+
+What a player is called is their **display name**, found in this order:
+
+1. the display name the person chose in kempo-profiles;
+2. for an account, the account's name;
+3. for a guest, "Guest" and four characters of their id (`Guest 1A2B`), so two guests are never alike. A guest's own display name is shown only while kempo-profiles' `guest_display_names` setting is on (it is, by default).
+
+It is the same wherever kempo-game names someone: `players[].name` from `getGame`, `invitePlayer`, `acceptInvite` and `joinByCode`, the roster of a running game (`game.players[id].name`), and `GET /game/api/me`. A person kempo-profiles does not know (an account deleted while its places were still in a game) is shown as "Someone".
+
+A person changes their display name in kempo-profiles (its profile page, `PATCH /profile/api/me`, or `updateProfile` in its SDK), not here. kempo-game listens for kempo-profiles' `profiles:updated` hook and, when a display name changed, tells every game that person is in to read its players again, so a running game shows the new name at once and no one has to rejoin.
+
+A roster is one list sent to everyone in the game, so names are looked up without a viewer: nobody is hidden from anybody in it, and a person's blocks and profile visibility do not apply to it. Whether two people may be put in a game together is a decision for the invitation, not the roster.
+
+### Moving from nicknames
+
+Version 0.2.0 gave each player a nickname of their own in a table, `kempoGameProfile`, with `setNickname`, `POST /game/api/nickname` and a `nickname` field on `GET /game/api/me`. All of that is gone. When a site updates, `update.js` moves each nickname to kempo-profiles as the person's display name, then drops the table:
+
+- A person who **already has a display name** keeps it; the nickname is not copied over it.
+- A nickname the site's rules no longer allow (longer than `display_name_max_length`, say) cannot be copied. It is logged, **the table is kept**, and the next update tries again, so nothing is lost. Rows already copied are skipped the next time.
+- A row whose person no longer exists, or a guest whose session is gone or who may no longer name themselves, has nothing to move to. It is logged and does not hold the table back.
+- Running it again changes nothing.
 
 ## Guests
 
@@ -67,15 +97,15 @@ A visitor with no account can create a game, join one with its code and play, as
 
 ```javascript
 // a guest and a user are the same to your rules and your screen
-game.players[game.userId]   // { name: 'Zed', role: 'owner', online: true }
+game.players[game.userId]   // { name: 'Zed', role: 'owner', online: true }, the name being the display name
 ```
 
 - **A guest's id is public, their token is not.** Everywhere a player has an id (`session.players`, `player.id` in your rules, `userId` in a hook, the roster) a guest's is `guestPublicId(token)`, a one-way hash that starts `guest:`, never a uuid. The guest's own token stays in their cookie and in one column the server keeps, and is in no reply, roster or event.
-- **Nicknames.** Anyone who may play, a user or a guest, sets what they are called with `setNickname` (`POST /game/api/nickname`, or `setNickname(nickname)` in the browser SDK). It is up to 30 characters, not unique, the same in every game, and blank clears it. With none, a user is called by their account's name and a guest "Guest" and four characters of their id, so two guests are never alike. A guest's nickname comes to their account when they log in, unless the account already has one.
+- **Names.** A guest is called "Guest" and four characters of their id until they choose a display name, in kempo-profiles; see [Names](#names). It comes with them to their account when they log in, unless the account already has one (kempo-profiles does that).
 - **Where they can go.** A guest can create games, join with a code, play and leave. They cannot be invited (an invitation needs an email) and cannot be an administrator, but can own a game and invite an account to it.
 - **Logging in keeps the games.** When a guest logs in or registers, kempo merges them into the account (`guest:merged`). Each game they owned or were in becomes the account's; if the account was already in a game, the two places become one, and the owner stays the owner. A running game is told to read its players again, and the guest's connection is closed, so the browser opens the game again as the account.
-- **An idle guest is cleaned up** (`guest:expired`): their places go. A game they owned goes to the player who has been in it longest, and is deleted only when nobody else is in it.
-- **`GET /game/api/me`** says who is asking: `{ id, name, guest, canPlay }`, so a screen can ask a guest for a name and offer them a login.
+- **An idle guest is cleaned up** (`guest:expired`): their places go (kempo-profiles removes their display name). A game they owned goes to the player who has been in it longest, and is deleted only when nobody else is in it.
+- **`GET /game/api/me`** says who is asking: `{ id, name, guest, canPlay, username, avatarUrl }`. `name` is the display name, `username` is `null` for a guest and `avatarUrl` is their picture, both from kempo-profiles, so a screen can show who they are and offer a guest a login. To let them choose a name, link to kempo-profiles' page (`/profile/`) or use its browser SDK (`/profile/sdk.js`).
 
 ### QR codes
 
@@ -290,6 +320,8 @@ Other extensions react to games through kempo's hooks. Hooks are for **lifecycle
 
 A guard refuses by throwing `{ code, msg }`, and the player receives that code and message. Anything else it throws, or a database that cannot be reached, refuses with a generic `403` and logs the cause, so a broken guard fails closed and never leaks why.
 
+kempo-game also **listens** to three hooks, declared in its `kempo-config.json`: `guest:merged` and `guest:expired` (a guest logged in, or an idle one is deleted: their games move to the account, or go), and kempo-profiles' `profiles:updated` (a display name changed: the games that person is in read their players again; see [Names](#names)).
+
 ## Saving
 
 A running game is saved when:
@@ -345,10 +377,12 @@ The median is about half a tick: at 20 steps a second a change waits, on average
 
 ```bash
 docker compose up -d                                              # a throwaway Postgres on port 5440
-npm install && npm run link:local                                 # kempo, kempo-server and kempo-ui from sibling checkouts
+npm install && npm run link:local                                 # kempo, kempo-profiles, kempo-server and kempo-ui from sibling checkouts
 DATABASE_URL=postgresql://kempo:kempo@localhost:5440/kempo_game_test npx drizzle-kit push --force
 DATABASE_URL=postgresql://kempo:kempo@localhost:5440/kempo_game_test npm test
 ```
+
+The suites install kempo-profiles first, from `node_modules/kempo-profiles`, the way a site does (kempo refuses kempo-game without it). A checkout beside this one is linked in by `npm run link:local`.
 
 The database suites report `(SKIPPED)` and count as passing when no database is reachable, so check for that word before trusting a green run. They also refuse to run against a database whose name does not end in `_test`, because they delete every game and every test user.
 
@@ -357,6 +391,7 @@ What is covered, and each property has been checked to fail when the code provid
 - `tracker` and `connection`: the change format converges under random writes, and the browser connection stays in step through gaps, repeats, slow snapshots and a restarted server. No database.
 - `games`: creating, inviting, accepting, leaving, removing, transferring, limits and hooks, against a real database and a real install.
 - `live`: a running game with the clock and realtime replaced, so half a minute of autosaves runs in a moment: batching, saving only what changed, the version check, ending, presence and removal.
+- `names`, `migration` and `requirements`: where names come from (a display name, the account's name, a guest's), a display name changing in a running game, the move from nicknames, and kempo refusing to install without kempo-profiles.
 - `click-race`: a real server, real users and real WebSocket clients playing the test game to a win.
 - `capacity`: the figures above.
 

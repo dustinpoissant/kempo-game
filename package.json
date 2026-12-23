@@ -9,7 +9,7 @@
   "scripts": {
     "test": "node scripts/run-tests.js unit kempo-test -n -t 120000",
     "test:integration": "node scripts/run-tests.js integration kempo-test -n -t 120000",
-    "link:local": "npm install ../kempo ../kempo-server ../kempo-ui --no-save --no-legacy-peer-deps --force"
+    "link:local": "npm install ../kempo ../kempo-profiles ../kempo-server ../kempo-ui --no-save --no-legacy-peer-deps --force"
   },
   "exports": {
     "./install": "./install.js",
@@ -39,6 +39,7 @@
   },
   "peerDependencies": {
     "kempo": ">=4.19.0",
+    "kempo-profiles": ">=0.1.0",
     "kempo-server": ">=3.5.0",
     "kempo-ui": ">=1.0.0"
   },

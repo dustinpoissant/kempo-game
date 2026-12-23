@@ -2,7 +2,8 @@ import { realtime, triggerHook } from 'kempo/server/sdk.js';
 import LiveGame from './LiveGame.js';
 import { OWNER, readConfig } from '../config/settings.js';
 import { getType, loadModule } from '../types/types.js';
-import { findGame, findPlayers, findNames, saveState, deletePlayer } from '../games/store.js';
+import { findGame, findPlayers, saveState, deletePlayer } from '../games/store.js';
+import { findNames } from '../games/people.js';
 
 export const CHANNEL_PREFIX = `${OWNER}:g-`;
 export const PLAY_PERMISSION = 'game:play';

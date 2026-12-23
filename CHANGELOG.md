@@ -4,10 +4,33 @@ All notable changes to `kempo-game` are documented in this file.
 
 ## [Unreleased]
 
+### Removed
+
+- **Nicknames.** `setNickname` and `cleanNickname` (server SDK), `setNickname` (browser SDK), `POST /game/api/nickname`, the `nickname` field of `GET /game/api/me`, and the `kempoGameProfile` table. A person's name is their display name in kempo-profiles now.
+
+### Changed
+
+- **Names come from kempo-profiles, which is now required.** Every name kempo-game shows (`players[].name`, the roster of a running game, `GET /game/api/me`) is the person's display name from kempo-profiles' `getPeople`: the display name they chose, then (accounts) the account's name, then (guests) "Guest" and four characters of their id. A person kempo-profiles does not know is "Someone". `kempo-config.json` now declares `"dependencies": ["kempo-profiles"]`, so kempo refuses to install or enable kempo-game without it, and `kempo-profiles >=0.1.0` is a peer dependency. The CI workflows install it too.
+- `GET /game/api/me` answers `{ id, name, guest, canPlay, username, avatarUrl }`: `name` is the display name, `username` (`null` for a guest) and `avatarUrl` come from kempo-profiles.
+- A new hook handler listens to kempo-profiles' `profiles:updated`: when a display name changes, every game that person is in reads its players again, so a running game shows the new name at once (as `setNickname` used to).
+- Guests' display names are chosen in kempo-profiles and move to their account when they log in, as kempo-profiles does; kempo-game's `guest:merged` and `guest:expired` handlers now only move and remove games.
+- `npm run link:local` links `../kempo-profiles` too, and the test harness installs kempo-profiles before kempo-game.
+
+### Migration
+
+- Updating a site that has nicknames (`kempoGameProfile`) copies each one to kempo-profiles as the person's display name, unless they already have one, and then drops the table. A nickname that cannot be copied is logged and keeps the table, so the next update tries again; rows already copied are skipped. Running it again changes nothing. See "Moving from nicknames" in the README.
+
+### Fixed
+
+- Creating a game, when its random code collides with another game's, retried through a function that did not exist and so threw instead of trying another code.
+
+## [0.2.0] - 2026-12-23
+
 ### Added
 
+- **Nicknames.** Anyone who may play, a user or a guest, set what they were called in every game with `setNickname` (`POST /game/api/nickname`); a guest's nickname came to their account on login. Replaced in 0.3.0 by kempo-profiles' display names.
 - **QR codes for joining.** A game type can declare `joinUrl` (`"/my-game/?code={code}"`). `GET /game/api/games/:id/qr` draws a joined player's game as a QR code linking to that page, using bwip-js. `/game/components/ScanCode.js` scans a QR code with the camera (native `BarcodeDetector`, falling back to a bundled ZXing in `/game/vendor/`), and the lobby's join box has a **Scan a code** button. A type without `joinUrl` has no QR code.
-- **Guests can play.** A visitor who has not logged in can create a game, join one with its code and play, as a kempo guest session. A guest is a player under their public guest id (`guestPublicId`, a hash that starts `guest:`, so the token never reaches another player) and can set a nickname (`setNickname`). Off until the site gives `game:play` to the `system:Guests` group. When the guest logs in, `guest:merged` moves their games to the account (one place, not two, when the account was already in the game; owners stay owners) and `guest:merged:committed` makes a running game read its players again; `guest:expired` removes an idle guest's places and hands a game they owned to the player who has been in it longest. New column `guestSessionId` on `kempoGamePlayer`, and a `kempoGameProfile` table for nicknames (both added by `install.js`), `GET /game/api/me`, `whoAmI()` and `setNickname()` in the browser SDK. The routes accept a guest wherever they accept a user, and an administrator is never a guest.
+- **Guests can play.** A visitor who has not logged in can create a game, join one with its code and play, as a kempo guest session. A guest is a player under their public guest id (`guestPublicId`, a hash that starts `guest:`, so the token never reaches another player) and chooses a display name in kempo-profiles. Off until the site gives `game:play` to the `system:Guests` group. When the guest logs in, `guest:merged` moves their games to the account (one place, not two, when the account was already in the game; owners stay owners) and `guest:merged:committed` makes a running game read its players again; `guest:expired` removes an idle guest's places and hands a game they owned to the player who has been in it longest. New column `guestSessionId` on `kempoGamePlayer` (added by `install.js`), `GET /game/api/me` and `whoAmI()` in the browser SDK. The routes accept a guest wherever they accept a user, and an administrator is never a guest.
 - **Game codes.** Every game has a six character code (`game.code`) that a player can share, and `joinByCode({ code, userId })` (server SDK), `joinByCode(code)` (`/game/sdk.js`) and `POST /game/api/join` seat whoever has it, with no invitation, if the game has room. The same `game:before_join` guard applies, a full game is a `409`, and the last seat is taken under a lock. The lobby gets a **Join with a code** box and shows each game's code. Games saved before this get a code when the extension is updated (`update.js` adds the `code` column and index and fills them in).
 - **Dashboard widget.** A **Games** widget on the kempo admin dashboard showing how many games exist and the latest ones, with a **Manage games** button, declared in `widgets` in `kempo-config.json`. Needs a kempo with the dashboard; ignored on older versions.
 

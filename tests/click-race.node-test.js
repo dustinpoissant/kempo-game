@@ -96,6 +96,17 @@ const api = async (user, method, route, body) => {
   return response.ok ? [null, data] : [{ code: response.status, msg: data.error }, null];
 };
 
+/* The same, for kempo-profiles' routes: that is where a person's display name is chosen */
+const profileApi = async (user, method, route, body) => {
+  const response = await fetch(`${base()}/profile/api${route}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(cookieOf(user) ? { Cookie: cookieOf(user) } : {}) },
+    body: body === undefined || method === 'GET' ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  return response.ok ? [null, data] : [{ code: response.status, msg: data.error }, null];
+};
+
 const ok = ([error, data], what) => {
   expect(error === null, `${what} should succeed, got ${JSON.stringify(error)}`);
   return data;
@@ -416,7 +427,12 @@ const suite = () => ({
 
       const { game } = ok(await api(ann, 'POST', '/games', { type: RACE, name: 'Race' }), 'ann creating');
       refused(await api(zed, 'POST', '/join', { code: 'ZZZZZZ' }), 404, 'a code no game has');
-      ok(await api(zed, 'POST', '/nickname', { nickname: 'Zed' }), 'the guest choosing a nickname');
+      expect(/^Guest [0-9A-F]{4}$/.test(me.name) && me.username === null, `an unnamed guest is a numbered guest with no username, got ${JSON.stringify(me)}`);
+      ok(await profileApi(zed, 'PATCH', '/me', { displayName: 'Zed' }), 'the guest choosing a display name in kempo-profiles');
+      const named = ok(await api(zed, 'GET', '/me'), 'asking who they are again');
+      expect(named.name === 'Zed' && named.username === null && /^\/profile\/api\/avatars\//.test(named.avatarUrl), `the display name and the picture come from kempo-profiles, got ${JSON.stringify(named)}`);
+      const annMe = ok(await api(ann, 'GET', '/me'), 'an account asking who they are');
+      expect(annMe.name === ann.name && /^user\d+$/.test(annMe.username) && !('nickname' in annMe) && !('email' in annMe), `an account is called by its name and has the username kempo-profiles gave it, got ${JSON.stringify(annMe)}`);
       const joined = ok(await api(zed, 'POST', '/join', { code: game.code.toLowerCase() }), 'the guest joining with the code');
       expect(joined.joined === true && joined.player.userId === zed.id && joined.player.name === 'Zed', 'the guest is in, as a named player under their public id');
       expect(!JSON.stringify(joined).includes(zed.guestCookie), 'whose token is not in the reply');
@@ -430,6 +446,11 @@ const suite = () => ({
       expect(z.userId === zed.id, 'the socket knows the guest by their public id');
       await until(() => a.players[zed.id]?.online && z.players[ann.id]?.online, 'both to be online');
       expect(a.players[zed.id].name === 'Zed' && !JSON.stringify(a.players).includes(zed.guestCookie), 'the account sees the guest by name, and no token');
+
+      // A display name changed in kempo-profiles reaches the running game: the hook it fires makes the game read its players again
+      ok(await profileApi(ann, 'PATCH', '/me', { displayName: 'Annie' }), 'ann changing her display name');
+      await until(() => a.players[ann.id].name === 'Annie' && z.players[ann.id].name === 'Annie', 'both players to see the new display name');
+
       for(let i = 0; i < 5; i++) await z.send({ type: 'click' });
       await until(() => a.live.scores[zed.id] === 5, 'the account to see the guest\'s clicks');
 
@@ -451,7 +472,7 @@ const suite = () => ({
       // Bob picks the game up where the guest left it
       const b = (await open(bob, game.id)).connection;
       await until(() => b.players[bob.id] && !b.players[zed.id], 'bob to be in the roster in place of the guest');
-      expect(b.players[bob.id].name === 'Zed', 'under the nickname the guest chose, which came with the merge, since bob had none');
+      expect(b.players[bob.id].name === 'Zed', 'under the display name the guest chose, which came with the merge, since bob had none');
       expect(Object.values(b.live.scores).includes(5), 'in the game the guest was playing');
       const list = ok(await api(bob, 'GET', '/games'), 'bob\'s games').games;
       expect(list.length === 1 && list[0].id === game.id, 'which is in his list');

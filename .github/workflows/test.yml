@@ -25,13 +25,13 @@ jobs:
 
       - run: npm ci
 
-      # kempo/kempo-ui/kempo-server are peer dependencies, which npm ci does not install.
+      # kempo/kempo-profiles/kempo-ui/kempo-server are peer dependencies, which npm ci does not install.
       # legacy-peer-deps (set repo-wide in .npmrc, needed so npm ci doesn't ERESOLVE on the several
       # peer paths to kempo-server) also makes a bare `npm install <peer-name>` silently no-op
       # instead of actually placing the package. --no-legacy-peer-deps forces a real install;
       # --force is needed alongside it to get past that same ERESOLVE conflict.
       - name: Install the host for the test gate
-        run: npm install --no-save --no-legacy-peer-deps --force kempo@latest kempo-ui@latest kempo-server@latest
+        run: npm install --no-save --no-legacy-peer-deps --force kempo@latest kempo-profiles@latest kempo-ui@latest kempo-server@latest
 
       - name: Run unit tests
         run: npm test
@@ -67,13 +67,13 @@ jobs:
 
       - run: npm ci
 
-      # kempo/kempo-ui/kempo-server are peer dependencies, which npm ci does not install.
+      # kempo/kempo-profiles/kempo-ui/kempo-server are peer dependencies, which npm ci does not install.
       # legacy-peer-deps (set repo-wide in .npmrc, needed so npm ci doesn't ERESOLVE on the several
       # peer paths to kempo-server) also makes a bare `npm install <peer-name>` silently no-op
       # instead of actually placing the package. --no-legacy-peer-deps forces a real install;
       # --force is needed alongside it to get past that same ERESOLVE conflict.
       - name: Install the host for the test gate
-        run: npm install --no-save --no-legacy-peer-deps --force kempo@latest kempo-ui@latest kempo-server@latest
+        run: npm install --no-save --no-legacy-peer-deps --force kempo@latest kempo-profiles@latest kempo-ui@latest kempo-server@latest
 
       - name: Apply database schema
         run: npx drizzle-kit push --force

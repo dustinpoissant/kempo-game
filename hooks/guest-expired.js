@@ -1,6 +1,6 @@
 import { and, asc, eq, ne } from 'drizzle-orm';
 import { guestPublicId } from 'kempo/server/sdk.js';
-import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../server/db/schema.js';
+import { kempoGame, kempoGamePlayer } from '../server/db/schema.js';
 
 /*
   An idle guest is being deleted, inside the transaction that deletes it. Whatever they kept goes with them: their place in
@@ -10,8 +10,6 @@ import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../server/db/schem
 export default async ({ tx, guestSessionId }) => {
   const guestId = guestPublicId(guestSessionId);
   if(!guestId) return;
-
-  await tx.delete(kempoGameProfile).where(eq(kempoGameProfile.id, guestId));
 
   const places = await tx.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.guestSessionId, guestSessionId));
 
