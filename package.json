@@ -34,10 +34,11 @@
     "url": "git+https://github.com/dustinpoissant/kempo-game.git"
   },
   "dependencies": {
+    "bwip-js": "^4.11.4",
     "drizzle-orm": "^0.45.2"
   },
   "peerDependencies": {
-    "kempo": ">=4.10.2",
+    "kempo": ">=4.19.0",
     "kempo-server": ">=3.5.0",
     "kempo-ui": ">=1.0.0"
   },

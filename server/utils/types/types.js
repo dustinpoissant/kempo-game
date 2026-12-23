@@ -99,6 +99,10 @@ const normalise = (extension, raw) => {
     report(`${id} was left out: playUrl must be a site path containing {id}, such as "/my-game/play?game={id}"`);
     return null;
   }
+  if(raw.joinUrl !== undefined && (typeof raw.joinUrl !== 'string' || !raw.joinUrl.startsWith('/') || !raw.joinUrl.includes('{code}'))){
+    report(`${id} was left out: joinUrl must be a site path containing {code}, such as "/my-game/?code={code}"`);
+    return null;
+  }
   if(raw.defaultSettings !== undefined && (typeof raw.defaultSettings !== 'object' || raw.defaultSettings === null || Array.isArray(raw.defaultSettings))){
     report(`${id} was left out: defaultSettings must be an object`);
     return null;
@@ -119,6 +123,7 @@ const normalise = (extension, raw) => {
     removeAfterSeconds,
     allowPlayerSave: raw.allowPlayerSave === true,
     playUrl: raw.playUrl || null,
+    joinUrl: raw.joinUrl || null,
     defaultSettings: raw.defaultSettings || {},
   };
 };

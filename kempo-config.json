@@ -5,7 +5,10 @@
   "schema": "./server/db/schema.js",
   "hooks": {
     "realtime:subscribed": "./hooks/realtime-subscribed.js",
-    "realtime:unsubscribed": "./hooks/realtime-unsubscribed.js"
+    "realtime:unsubscribed": "./hooks/realtime-unsubscribed.js",
+    "guest:merged": "./hooks/guest-merged.js",
+    "guest:merged:committed": "./hooks/guest-merged-committed.js",
+    "guest:expired": "./hooks/guest-expired.js"
   },
   "widgets": [
     {

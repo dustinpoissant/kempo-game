@@ -9,7 +9,7 @@ export default async (request, response) => {
   const [sessionError, session] = await requireSession(request);
   if(sessionError) return send(response, [sessionError, null]);
 
-  const [permissionError] = await requirePermission(session.token, 'game:admin');
+  const [permissionError] = await requirePermission(session, 'game:admin');
   if(permissionError) return send(response, [permissionError, null]);
 
   const limit = Math.min(Number(request.query?.limit) || 200, 500);

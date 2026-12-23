@@ -5,8 +5,9 @@ import {
 } from './helpers/harness.js';
 import {
   createGame, getGame, listGames, updateGameDetails, deleteGame, invitePlayer, acceptInvite, declineInvite,
-  removePlayer, leaveGame, transferOwnership, listTypes, getType,
+  removePlayer, leaveGame, transferOwnership, listTypes, getType, joinByCode,
 } from '../sdk.js';
+import { normaliseCode, CODE_ALPHABET, CODE_LENGTH } from '../server/utils/games/code.js';
 import { eq } from 'drizzle-orm';
 
 /*
@@ -290,6 +291,98 @@ const suite = () => ({
       await removeHooks();
     }
     pass('hooks');
+  },
+
+  'a game has a code, and anyone with it can join if there is room': async ({ pass }) => {
+    await purgeData();
+    const ann = await makeUser('ann');
+    const bob = await makeUser('bob');
+    const cat = await makeUser('cat');
+    const dan = await makeUser('dan');
+
+    const { game } = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Codes' }), 'creating');
+    expect(typeof game.code === 'string' && game.code.length === CODE_LENGTH && [...game.code].every(char => CODE_ALPHABET.includes(char)), `a new game has a code made of the alphabet, got "${game.code}"`);
+    const other = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Another' }), 'creating another');
+    expect(other.game.code !== game.code, 'two games do not share a code');
+    expect(ok(await getGame({ gameId: game.id }), 'reading').game.code === game.code, 'the code is saved with the game');
+    expect(ok(await listGames({ userId: ann.id }), 'listing').games.every(entry => entry.code), 'the code is in the owner\'s list of games');
+
+    // How a code is read, so it can be typed any way a person would
+    expect(normaliseCode(' k7m-q4d ') === 'K7MQ4D' && normaliseCode('k7mq4d') === 'K7MQ4D', 'case, spaces and dashes are ignored');
+    for(const bad of ['', 'ABC', 'ABCDEFG', 'ABC0EF', 'ABCOEF', 'ABC1EF', 'ABCIEF', null, undefined, 42, {}]) expect(normaliseCode(bad) === null, `${JSON.stringify(bad)} cannot be a code`);
+
+    refused(await joinByCode({ code: 'nonsense', userId: bob.id }), 400, 'something that is not a code');
+    refused(await joinByCode({ code: 'ZZZZZZ', userId: bob.id }), 404, 'a code no game has');
+    refused(await joinByCode({ code: game.code }), 400, 'no one asking');
+    refused(await joinByCode({ code: game.code, userId: 'no-such-user' }), 404, 'a user that does not exist');
+
+    // No invitation needed, any way of writing the code
+    const joined = ok(await joinByCode({ code: ` ${game.code.toLowerCase()} `, userId: bob.id }), 'joining with a code');
+    expect(joined.joined === true && joined.game.id === game.id && joined.player.status === 'joined' && joined.player.role === 'player', `bob is a joined player, got ${JSON.stringify(joined)}`);
+    const players = ok(await getGame({ gameId: game.id }), 'reading').players;
+    expect(players.filter(player => player.status === 'joined').length === 2, 'both are in the game');
+
+    // Joining twice changes nothing and is not an error
+    const again = ok(await joinByCode({ code: game.code, userId: bob.id }), 'joining again');
+    expect(again.joined === false, 'it says nothing new happened');
+    expect(ok(await getGame({ gameId: game.id }), 'reading').players.length === 2, 'no second row for bob');
+    ok(await joinByCode({ code: game.code, userId: ann.id }), 'the owner using their own code is harmless');
+    expect(ok(await getGame({ gameId: game.id }), 'reading').players.find(player => player.userId === ann.id).role === 'owner', 'and is still the owner');
+
+    // A full game takes nobody else, however they were let in
+    refused(await joinByCode({ code: game.code, userId: cat.id }), 409, 'a game that is full');
+    expect(!(await db.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.userId, cat.id))).length, 'cat was not left half in');
+
+    // Someone who was invited, or who declined, is seated rather than refused
+    const { game: three } = ok(await createGame({ ownerId: ann.id, type: TURNS, name: 'Three' }), 'a three player game');
+    ok(await invitePlayer({ gameId: three.id, userId: cat.id, invitedBy: ann.id }), 'inviting cat');
+    ok(await declineInvite({ gameId: three.id, userId: cat.id }), 'cat declining');
+    const reseated = ok(await joinByCode({ code: three.code, userId: cat.id }), 'cat changing their mind with the code');
+    expect(reseated.joined === true && reseated.player.status === 'joined', 'a declined player can join with the code');
+    ok(await invitePlayer({ gameId: three.id, userId: bob.id, invitedBy: ann.id }), 'inviting bob');
+    ok(await joinByCode({ code: three.code, userId: bob.id }), 'bob joining with the code instead of accepting');
+    expect(ok(await getGame({ gameId: three.id }), 'reading').players.filter(player => player.userId === bob.id).length === 1, 'an invitation becomes the seat, not a second row');
+    refused(await joinByCode({ code: three.code, userId: dan.id }), 409, 'a fourth player in a three player game');
+
+    // Someone who leaves can come back with the code, until it is full
+    ok(await leaveGame({ gameId: game.id, userId: bob.id }), 'bob leaving');
+    ok(await joinByCode({ code: game.code, userId: bob.id }), 'bob coming back');
+
+    // A deleted game's code goes with it
+    ok(await deleteGame({ gameId: three.id, actorId: ann.id }), 'deleting');
+    refused(await joinByCode({ code: three.code, userId: dan.id }), 404, 'a game that was deleted');
+    pass('codes');
+  },
+
+  'two people arriving for the last seat at once do not both get it': async ({ pass }) => {
+    await purgeData();
+    const ann = await makeUser('ann');
+    const bob = await makeUser('bob');
+    const cat = await makeUser('cat');
+    const { game } = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Race for the seat' }), 'creating');
+
+    const results = await Promise.all([joinByCode({ code: game.code, userId: bob.id }), joinByCode({ code: game.code, userId: cat.id })]);
+    expect(results.filter(([error]) => !error).length === 1 && results.filter(([error]) => error?.code === 409).length === 1, `exactly one should get the seat, got ${JSON.stringify(results.map(([error]) => error?.code || 'in'))}`);
+    expect(ok(await getGame({ gameId: game.id }), 'reading').players.filter(player => player.status === 'joined').length === 2, 'the game holds two players, not three');
+    pass('last seat');
+  },
+
+  'a game from before codes existed is given one when the extension is updated': async ({ pass }) => {
+    await purgeData();
+    const ann = await makeUser('ann');
+    const { game } = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Old' }), 'creating');
+    await db.update(kempoGame).set({ code: null }).where(eq(kempoGame.id, game.id));
+    expect(!ok(await getGame({ gameId: game.id }), 'reading').game.code, 'the old game has no code');
+
+    await (await import('../update.js')).default();
+    const code = ok(await getGame({ gameId: game.id }), 'reading').game.code;
+    expect(normaliseCode(code) === code, `it now has a code, got "${code}"`);
+    const [{ id }] = (await db.select().from(kempoGame).where(eq(kempoGame.code, code)));
+    expect(id === game.id, 'and the code finds it');
+
+    await (await import('../update.js')).default();
+    expect(ok(await getGame({ gameId: game.id }), 'reading').game.code === code, 'updating again leaves the code alone');
+    pass('backfill');
   },
 
   'a guard hook can refuse someone joining, and a hook that fails cannot leak why': async ({ pass }) => {

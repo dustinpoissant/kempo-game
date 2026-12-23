@@ -10,9 +10,9 @@ export default async (request, response) => {
   const [sessionError, session] = await requireSession(request);
   if(sessionError) return send(response, [sessionError, null]);
 
-  const admin = await hasPermission(session.token, 'game:admin');
+  const admin = await hasPermission(session, 'game:admin');
   if(!admin){
-    const [permissionError] = await requirePermission(session.token, 'game:play');
+    const [permissionError] = await requirePermission(session, 'game:play');
     if(permissionError) return send(response, [permissionError, null]);
   }
 

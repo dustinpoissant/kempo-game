@@ -2,7 +2,7 @@ import { realtime, triggerHook } from 'kempo/server/sdk.js';
 import LiveGame from './LiveGame.js';
 import { OWNER, readConfig } from '../config/settings.js';
 import { getType, loadModule } from '../types/types.js';
-import { findGame, findPlayers, findUserNames, saveState, deletePlayer } from '../games/store.js';
+import { findGame, findPlayers, findNames, saveState, deletePlayer } from '../games/store.js';
 
 export const CHANNEL_PREFIX = `${OWNER}:g-`;
 export const PLAY_PERMISSION = 'game:play';
@@ -98,7 +98,7 @@ export default class Manager {
     }
 
     const players = (await findPlayers(gameId)).filter(player => player.status === 'joined');
-    const names = await findUserNames(players.map(player => player.userId));
+    const names = await findNames(players);
     const config = await readConfig();
 
     const live = new LiveGame({
@@ -394,7 +394,7 @@ export default class Manager {
     if(!row) return;
 
     const players = (await findPlayers(gameId)).filter(player => player.status === 'joined');
-    const names = await findUserNames(players.map(player => player.userId));
+    const names = await findNames(players);
     const dropped = live.syncMembers(
       players.map(player => ({ userId: player.userId, name: names.get(player.userId) || 'Player', role: player.role, data: player.data })),
       row.ownerId,

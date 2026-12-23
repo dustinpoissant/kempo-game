@@ -7,5 +7,5 @@ export default async (request, response) => {
   if(error) return send(response, [error, null]);
 
   const { type, name, settings } = request.body || {};
-  send(response, await createGame({ ownerId: session.user.id, type, name, settings }), 201);
+  send(response, await createGame({ ownerId: session.user.id, guestSessionId: session.guestSessionId, type, name, settings }), 201);
 };

@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { sql, eq, like } from 'drizzle-orm';
 import { db, schema, installExtension, uninstallExtension, createUser, addUserToGroup, createHook, clearHandlerCache } from 'kempo/server/sdk.js';
-import { kempoGame, kempoGamePlayer } from '../../server/db/schema.js';
+import { kempoGame, kempoGamePlayer, kempoGameProfile } from '../../server/db/schema.js';
 import { invalidateScopeCache } from 'kempo/server/utils/extensions/scopeCache.js';
 import { clearModuleCache } from '../../server/utils/types/types.js';
 import getManager from '../../server/utils/live/getManager.js';
@@ -69,6 +69,7 @@ export const purgeData = async () => {
   await getManager().shutdown().catch(() => {});
   await db.delete(kempoGamePlayer).catch(() => {});
   await db.delete(kempoGame).catch(() => {});
+  await db.delete(kempoGameProfile).catch(() => {});
 
   const users = await db.select().from(schema.user).where(like(schema.user.email, 'game-test-%@test.local'));
   for(const row of users){
@@ -192,4 +193,4 @@ export const until = async (condition, description, timeout = 4000) => {
   throw new Error(`timed out waiting for ${description}`);
 };
 
-export { db, kempoGame, kempoGamePlayer };
+export { db, kempoGame, kempoGamePlayer, kempoGameProfile };

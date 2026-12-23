@@ -58,11 +58,17 @@ export const listTypes = () => request('/types');
 export const listGames = () => request('/games');
 export const getGame = gameId => request(`/games/${enc(gameId)}`);
 export const createGame = ({ type, name, settings }) => request('/games', json('POST', { type, name, settings }));
+/* Who this is: { id, name, guest, canPlay, nickname }. A guest's id is their public guest id, never their token. */
+export const whoAmI = () => request('/me');
+/* Sets what this player is called in every game. An empty string clears it. Not unique. */
+export const setNickname = nickname => request('/nickname', json('POST', { nickname }));
 export const updateGame = (gameId, { name, settings }) => request(`/games/${enc(gameId)}`, json('PATCH', { name, settings }));
 export const deleteGame = gameId => request(`/games/${enc(gameId)}`, { method: 'DELETE' });
 
 export const invitePlayer = (gameId, { userId, email }) => request(`/games/${enc(gameId)}/invites`, json('POST', { userId, email }));
 export const acceptInvite = gameId => request(`/games/${enc(gameId)}/accept`, json('POST'));
+/* Joins the game with this code, if it has room. Resolves with { game, player, joined }; `game.type` and `game.id` say where to go next. */
+export const joinByCode = code => request('/join', json('POST', { code }));
 export const declineInvite = gameId => request(`/games/${enc(gameId)}/decline`, json('POST'));
 export const leaveGame = gameId => request(`/games/${enc(gameId)}/leave`, json('POST'));
 export const removePlayer = (gameId, userId) => request(`/games/${enc(gameId)}/players/${enc(userId)}`, { method: 'DELETE' });

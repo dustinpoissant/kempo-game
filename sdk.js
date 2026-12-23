@@ -22,6 +22,8 @@ export {
   deleteGame,
   invitePlayer,
   acceptInvite,
+  joinByCode,
+  setNickname,
   declineInvite,
   removePlayer,
   leaveGame,
@@ -30,6 +32,8 @@ export {
   saveGame,
   getSession,
 } from './server/utils/games/games.js';
+
+export { cleanNickname } from './server/utils/games/games.js';
 
 export { listTypes, getType } from './server/utils/types/types.js';
 export { default as getManager } from './server/utils/live/getManager.js';

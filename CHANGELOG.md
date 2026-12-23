@@ -6,6 +6,9 @@ All notable changes to `kempo-game` are documented in this file.
 
 ### Added
 
+- **QR codes for joining.** A game type can declare `joinUrl` (`"/my-game/?code={code}"`). `GET /game/api/games/:id/qr` draws a joined player's game as a QR code linking to that page, using bwip-js. `/game/components/ScanCode.js` scans a QR code with the camera (native `BarcodeDetector`, falling back to a bundled ZXing in `/game/vendor/`), and the lobby's join box has a **Scan a code** button. A type without `joinUrl` has no QR code.
+- **Guests can play.** A visitor who has not logged in can create a game, join one with its code and play, as a kempo guest session. A guest is a player under their public guest id (`guestPublicId`, a hash that starts `guest:`, so the token never reaches another player) and can set a nickname (`setNickname`). Off until the site gives `game:play` to the `system:Guests` group. When the guest logs in, `guest:merged` moves their games to the account (one place, not two, when the account was already in the game; owners stay owners) and `guest:merged:committed` makes a running game read its players again; `guest:expired` removes an idle guest's places and hands a game they owned to the player who has been in it longest. New column `guestSessionId` on `kempoGamePlayer`, and a `kempoGameProfile` table for nicknames (both added by `install.js`), `GET /game/api/me`, `whoAmI()` and `setNickname()` in the browser SDK. The routes accept a guest wherever they accept a user, and an administrator is never a guest.
+- **Game codes.** Every game has a six character code (`game.code`) that a player can share, and `joinByCode({ code, userId })` (server SDK), `joinByCode(code)` (`/game/sdk.js`) and `POST /game/api/join` seat whoever has it, with no invitation, if the game has room. The same `game:before_join` guard applies, a full game is a `409`, and the last seat is taken under a lock. The lobby gets a **Join with a code** box and shows each game's code. Games saved before this get a code when the extension is updated (`update.js` adds the `code` column and index and fills them in).
 - **Dashboard widget.** A **Games** widget on the kempo admin dashboard showing how many games exist and the latest ones, with a **Manage games** button, declared in `widgets` in `kempo-config.json`. Needs a kempo with the dashboard; ignored on older versions.
 
 First release.
@@ -45,6 +48,7 @@ A generic multiplayer game layer for kempo. It is not a game: it gives a game, w
 
 ### Changed
 
+- The `kempo` peer dependency is now `>=4.19.0`, which lets guests open the realtime socket.
 - The `kempo-ui` peer dependency is now `>=1.0.0`.
 - The `kempo` peer dependency is now `>=4.10.2`.
 

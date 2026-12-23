@@ -1,10 +1,12 @@
-import { triggerHook, getUserById, getUserByEmail } from 'kempo/server/sdk.js';
+import { triggerHook, getUserById, getUserByEmail, getGuest, guestPublicId, isGuestId } from 'kempo/server/sdk.js';
 import { readConfig } from '../config/settings.js';
 import { getType, loadModule } from '../types/types.js';
+import { normaliseCode } from './code.js';
 import getManager from '../live/getManager.js';
 import {
-  findGame, findPlayers, findPlayer, findGamesForUser, findAllGames, countOwnedGames, findUserNames,
-  insertGame, insertInvite, updatePlayer, deletePlayer, updateGame, deleteGameRows,
+  findGame, findGameByCode, findPlayers, findPlayer, findGamesForUser, findAllGames, countOwnedGames, findNames,
+  findNicknames, setNicknameRow, findPlacesOf,
+  insertGame, insertInvite, seatPlayer, updatePlayer, deletePlayer, updateGame, deleteGameRows,
 } from './store.js';
 
 /*
@@ -48,6 +50,7 @@ const summary = row => ({
   id: row.id,
   type: row.type,
   name: row.name,
+  code: row.code,
   ownerId: row.ownerId,
   settings: row.settings,
   stateVersion: row.stateVersion,
@@ -68,15 +71,51 @@ const playerShape = (row, names) => ({
 
 const playersOf = async (gameId) => {
   const rows = await findPlayers(gameId);
-  const names = await findUserNames(rows.map(row => row.userId));
+  const names = await findNames(rows);
   return rows.map(row => playerShape(row, names));
+};
+
+/*
+  Guests
+
+  A guest, a visitor who has not logged in, plays under their public guest id (`guestPublicId`), which is what every
+  other player sees. The routes pass both that id and the guest's own token (`guestSessionId`), which is stored beside the
+  player so the game can move to their account when they log in. The two have to agree and the guest has to exist, so no
+  one can play as a guest id they do not hold.
+*/
+const MAX_NICKNAME = 30;
+
+/*
+  Nicknames. Blank clears one. Not unique: two players may have the same nickname. Returns [null, nickname-or-null].
+*/
+export const cleanNickname = (value) => {
+  if(value === undefined || value === null || value === '') return [null, null];
+  if(typeof value !== 'string') return [{ code: 400, msg: 'A nickname must be text' }, null];
+  const nickname = value.replace(/\s+/g, ' ').trim();
+  if(!nickname) return [null, null];
+  if(nickname.length > MAX_NICKNAME) return [{ code: 400, msg: `A nickname can be at most ${MAX_NICKNAME} characters` }, null];
+  return [null, nickname];
+};
+
+/*
+  A guest is only ever given with its own token: the public id has to be the one that token makes, and the guest has to
+  exist. Returns { sessionId } for a guest, null for a user.
+*/
+const resolveGuest = async ({ userId, guestSessionId }) => {
+  if(!isGuestId(userId)) return [null, null];
+  if(typeof guestSessionId !== 'string' || guestPublicId(guestSessionId) !== userId){
+    return [{ code: 400, msg: 'A guest has to be given with its own session' }, null];
+  }
+  const [error] = await getGuest({ token: guestSessionId });
+  if(error) return [error.code === 404 ? { code: 404, msg: 'Guest not found' } : error, null];
+  return [null, { sessionId: guestSessionId }];
 };
 
 /*
   Games
 */
 
-export const createGame = async ({ ownerId, type, name, settings = {} } = {}) => {
+export const createGame = async ({ ownerId, guestSessionId, type, name, settings = {} } = {}) => {
   if(!ownerId) return [{ code: 400, msg: 'An owner is required' }, null];
   if(typeof name !== 'string' || !name.trim() || name.trim().length > 120){
     return [{ code: 400, msg: 'A game needs a name of 1 to 120 characters' }, null];
@@ -86,8 +125,12 @@ export const createGame = async ({ ownerId, type, name, settings = {} } = {}) =>
   const definition = await getType(type);
   if(!definition) return [{ code: 400, msg: `Unknown game type "${type}"` }, null];
 
-  const [ownerError] = await getUserById(ownerId);
-  if(ownerError) return [ownerError.code === 404 ? { code: 404, msg: 'Owner not found' } : ownerError, null];
+  const [guestError, guest] = await resolveGuest({ userId: ownerId, guestSessionId });
+  if(guestError) return [guestError, null];
+  if(!guest){
+    const [ownerError] = await getUserById(ownerId);
+    if(ownerError) return [ownerError.code === 404 ? { code: 404, msg: 'Owner not found' } : ownerError, null];
+  }
 
   const config = await readConfig();
   const merged = { ...definition.defaultSettings, ...settings };
@@ -114,7 +157,7 @@ export const createGame = async ({ ownerId, type, name, settings = {} } = {}) =>
     return [{ code: 413, msg: `The starting state is over the ${config.maxStateBytes} byte limit` }, null];
   }
 
-  const row = await insertGame({ type: definition.id, name: name.trim(), ownerId, settings: merged, state });
+  const row = await insertGame({ type: definition.id, name: name.trim(), ownerId, settings: merged, state, guest });
   await notify('game:created', { gameId: row.id, type: row.type, ownerId });
   return [null, { game: summary(row) }];
 };
@@ -137,6 +180,8 @@ export const listGames = async ({ userId } = {}) => {
       ...summary(game),
       membership: { role: membership.role, status: membership.status, invitedBy: membership.invitedBy, invitedAt: membership.invitedAt },
       playerCount: players.filter(player => player.status === 'joined').length,
+      // Joined and invited together: a pending invitation holds its seat, so this is what decides whether the game is full
+      seatsTaken: players.filter(player => player.status === 'joined' || player.status === 'invited').length,
       live: Boolean(manager.get(game.id)),
     });
   }
@@ -231,8 +276,7 @@ export const invitePlayer = async ({ gameId, userId, email, invitedBy } = {}) =>
     : await insertInvite({ gameId, userId: target, invitedBy: invitedBy || row.ownerId });
 
   await notify('game:player_invited', { gameId, type: row.type, userId: target, invitedBy: player.invitedBy });
-  const names = await findUserNames([target]);
-  return [null, { player: playerShape(player, names) }];
+  return [null, { player: playerShape(player, await findNames([player])) }];
 };
 
 export const acceptInvite = async ({ gameId, userId } = {}) => {
@@ -241,7 +285,7 @@ export const acceptInvite = async ({ gameId, userId } = {}) => {
 
   const membership = await findPlayer(gameId, userId);
   if(!membership || membership.status === 'declined') return [{ code: 404, msg: 'You have not been invited to this game' }, null];
-  if(membership.status === 'joined') return [null, { player: playerShape(membership, await findUserNames([userId])) }];
+  if(membership.status === 'joined') return [null, { player: playerShape(membership, await findNames([membership])) }];
 
   const definition = await getType(row.type);
   if(!definition) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];
@@ -257,7 +301,45 @@ export const acceptInvite = async ({ gameId, userId } = {}) => {
   const player = await updatePlayer(gameId, userId, { status: 'joined', joinedAt: new Date() });
   await getManager().refresh(gameId);
   await notify('game:player_joined', { gameId, type: row.type, userId });
-  return [null, { player: playerShape(player, await findUserNames([userId])) }];
+  return [null, { player: playerShape(player, await findNames([player])) }];
+};
+
+/*
+  Joining with a code. The code is what a player shares ("join my game: K7MQ4D"), so the person who has it needs no
+  invitation, only room. Someone already in the game gets it back unchanged, so a link or a code can be used twice.
+  Someone who was invited, or who declined, is simply seated. The same guard as accepting an invitation applies, and a
+  full game is a 409.
+*/
+export const joinByCode = async ({ code, userId, guestSessionId } = {}) => {
+  if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
+  const normalised = normaliseCode(code);
+  if(!normalised) return [{ code: 400, msg: 'That is not a game code. A code is six letters and numbers' }, null];
+
+  const row = await findGameByCode(normalised);
+  if(!row) return [{ code: 404, msg: 'No game has that code' }, null];
+
+  const [guestError, guest] = await resolveGuest({ userId, guestSessionId });
+  if(guestError) return [guestError, null];
+  if(!guest){
+    const [userError] = await getUserById(userId);
+    if(userError) return [userError.code === 404 ? { code: 404, msg: 'User not found' } : userError, null];
+  }
+
+  const existing = await findPlayer(row.id, userId);
+  if(existing?.status === 'joined') return [null, { game: summary(row), player: playerShape(existing, await findNames([existing])), joined: false }];
+
+  const definition = await getType(row.type);
+  if(!definition) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];
+
+  const refusal = await guard('game:before_join', { gameId: row.id, type: row.type, userId, stage: 'accept' });
+  if(refusal) return [refusal, null];
+
+  const player = await seatPlayer({ gameId: row.id, userId, maxPlayers: definition.maxPlayers, guest });
+  if(!player) return [{ code: 409, msg: 'This game is full' }, null];
+
+  await getManager().refresh(row.id);
+  await notify('game:player_joined', { gameId: row.id, type: row.type, userId });
+  return [null, { game: summary(row), player: playerShape(player, await findNames([player])), joined: true }];
 };
 
 export const declineInvite = async ({ gameId, userId } = {}) => {
@@ -334,6 +416,25 @@ export const saveGame = async ({ gameId } = {}) => {
   const live = getManager().get(gameId);
   if(!live) return [{ code: 409, msg: 'Only a game that is running can be saved' }, null];
   return getManager().save(live, { reason: 'manual' });
+};
+
+/*
+  Sets what a player is called in every game. Anyone who may play can, signed in or a guest. The games they are in are
+  told, so a running game's roster shows the new name at once.
+*/
+export const setNickname = async ({ userId, guestSessionId, nickname } = {}) => {
+  if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
+  const [nicknameError, clean] = cleanNickname(nickname);
+  if(nicknameError) return [nicknameError, null];
+
+  const [guestError, guest] = await resolveGuest({ userId, guestSessionId });
+  if(guestError) return [guestError, null];
+
+  await setNicknameRow({ id: userId, guestSessionId: guest?.sessionId || null, nickname: clean });
+  for(const place of await findPlacesOf(userId)){
+    await getManager().refresh(place.gameId);
+  }
+  return [null, { nickname: clean }];
 };
 
 export const getSession = ({ gameId } = {}) => getManager().get(gameId)?.api || null;

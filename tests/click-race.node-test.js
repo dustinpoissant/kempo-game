@@ -2,9 +2,11 @@ import { spawn } from 'child_process';
 import { mkdir, writeFile, rm } from 'fs/promises';
 import path from 'path';
 import { eq } from 'drizzle-orm';
+import { randomUUID } from 'crypto';
+import { db as kempoDb, schema, guestPublicId } from 'kempo/server/sdk.js';
 import {
   databaseReachable, skipped, install, uninstall, purgeData, makeUser, makeAdmin, root,
-  expect, until, wait, FIXTURE, PASSWORD, db, kempoGame,
+  expect, until, wait, FIXTURE, PASSWORD, db, kempoGame, kempoGamePlayer,
 } from './helpers/harness.js';
 import { unitTier, integrationOnly } from './helpers/db.js';
 import { RealtimeClient } from 'kempo/dist/kempo/realtime.js';
@@ -43,7 +45,7 @@ const startServer = async () => {
   ], {
     cwd: root,
     stdio: 'ignore',
-    env: { ...process.env, KEMPO_REALTIME_MAX_MESSAGES_PER_SECOND: '2000', KEMPO_REALTIME_MAX_CONNECTIONS_PER_USER: '20' },
+    env: { ...process.env, KEMPO_REALTIME_MAX_MESSAGES_PER_SECOND: '2000', KEMPO_REALTIME_MAX_CONNECTIONS_PER_USER: '20', KEMPO_REALTIME_SESSION_CHECK_MS: '300' },
   });
 
   let up = false;
@@ -81,10 +83,13 @@ const signIn = async (user) => {
 
 const player = async (label) => signIn(await makeUser(label));
 
+/* What a browser would send: the login cookie for a user, the guest cookie for a guest */
+const cookieOf = user => (user?.cookie ? `session_token=${user.cookie}` : user?.guestCookie ? `kempo_guest=${user.guestCookie}` : null);
+
 const api = async (user, method, route, body) => {
   const response = await fetch(`${base()}/game/api${route}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(user?.cookie ? { Cookie: `session_token=${user.cookie}` } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(cookieOf(user) ? { Cookie: cookieOf(user) } : {}) },
     body: body === undefined || method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
@@ -108,7 +113,7 @@ const refused = ([error], code, what) => {
 const realtimeFor = (user) => {
   class CookieSocket extends WebSocket {
     constructor(url){
-      super(url, { headers: { Cookie: `session_token=${user.cookie}` } });
+      super(url, { headers: { Cookie: cookieOf(user) } });
     }
   }
   const client = new RealtimeClient({
@@ -384,6 +389,76 @@ const suite = () => ({
     expect(a.status === 'closed', 'their connection is closed');
     expect((await db.select().from(kempoGame).where(eq(kempoGame.id, gameId))).length === 0, 'and the game is gone');
     pass('administrator');
+  },
+
+  'a guest plays against an account over a real socket, and logging in carries the game over': async ({ pass }) => {
+    // The site lets guests play: system:Guests holds game:play
+    await kempoDb.insert(schema.group).values({ name: 'system:Guests', description: 'Every guest', owner: 'system', createdAt: new Date() }).onConflictDoNothing();
+    await kempoDb.insert(schema.groupPermission).values({ id: randomUUID(), groupName: 'system:Guests', permissionName: 'game:play', createdAt: new Date() }).onConflictDoNothing();
+
+    const newGuest = async () => {
+      // A guest is started by opening a page, which is how a visitor gets one
+      const page = await fetch(`${base()}/login`, { headers: { Accept: 'text/html' } });
+      const guestCookie = (page.headers.get('set-cookie') || '').match(/kempo_guest=([^;]+)/)?.[1];
+      expect(guestCookie, 'opening a page gave the visitor a guest cookie');
+      return { name: 'guest', guestCookie, id: guestPublicId(guestCookie) };
+    };
+
+    try {
+      const ann = await player('ann');
+      const bob = await makeUser('bob');
+      const zed = await newGuest();
+      const yan = await newGuest();
+
+      const me = ok(await api(zed, 'GET', '/me'), 'asking who they are');
+      expect(me.guest === true && me.id === zed.id && me.canPlay === true && !JSON.stringify(me).includes(zed.guestCookie), 'a guest is told who they are, and never their token');
+      refused(await api(zed, 'GET', '/all'), 403, 'a guest reading every game');
+
+      const { game } = ok(await api(ann, 'POST', '/games', { type: RACE, name: 'Race' }), 'ann creating');
+      refused(await api(zed, 'POST', '/join', { code: 'ZZZZZZ' }), 404, 'a code no game has');
+      ok(await api(zed, 'POST', '/nickname', { nickname: 'Zed' }), 'the guest choosing a nickname');
+      const joined = ok(await api(zed, 'POST', '/join', { code: game.code.toLowerCase() }), 'the guest joining with the code');
+      expect(joined.joined === true && joined.player.userId === zed.id && joined.player.name === 'Zed', 'the guest is in, as a named player under their public id');
+      expect(!JSON.stringify(joined).includes(zed.guestCookie), 'whose token is not in the reply');
+      refused(await api(yan, 'GET', `/games/${game.id}`), 404, 'another guest reading the game');
+      refused(await api(yan, 'POST', `/games/${game.id}/join`, {}), 403, 'another guest opening it');
+
+      // Playing, over the real socket
+      const a = (await open(ann, game.id)).connection;
+      const zedRealtime = realtimeFor(zed);
+      const z = (await open(zed, game.id, zedRealtime)).connection;
+      expect(z.userId === zed.id, 'the socket knows the guest by their public id');
+      await until(() => a.players[zed.id]?.online && z.players[ann.id]?.online, 'both to be online');
+      expect(a.players[zed.id].name === 'Zed' && !JSON.stringify(a.players).includes(zed.guestCookie), 'the account sees the guest by name, and no token');
+      for(let i = 0; i < 5; i++) await z.send({ type: 'click' });
+      await until(() => a.live.scores[zed.id] === 5, 'the account to see the guest\'s clicks');
+
+      // Logging in as bob: kempo merges the guest into the account as part of the login
+      const login = await fetch(`${base()}/kempo/api/auth/login/email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: `kempo_guest=${zed.guestCookie}` },
+        body: JSON.stringify({ email: bob.email, password: PASSWORD }),
+        redirect: 'manual',
+      });
+      bob.cookie = (login.headers.get('set-cookie') || '').match(/session_token=([^;]+)/)?.[1];
+      expect(bob.cookie, 'bob logged in');
+
+      const places = await db.select().from(kempoGamePlayer).where(eq(kempoGamePlayer.gameId, game.id));
+      expect(places.length === 2 && places.some(place => place.userId === bob.id && place.role === 'player' && place.guestSessionId === null) && !places.some(place => place.userId === zed.id), `the guest's place is bob's, got ${JSON.stringify(places.map(place => [place.userId, place.role]))}`);
+      await until(() => zedRealtime.status !== 'open', 'the guest\'s socket to be closed', 6000);
+      refused(await api(zed, 'GET', '/games'), 401, 'the old guest cookie, which is no longer a guest');
+
+      // Bob picks the game up where the guest left it
+      const b = (await open(bob, game.id)).connection;
+      await until(() => b.players[bob.id] && !b.players[zed.id], 'bob to be in the roster in place of the guest');
+      expect(b.players[bob.id].name === 'Zed', 'under the nickname the guest chose, which came with the merge, since bob had none');
+      expect(Object.values(b.live.scores).includes(5), 'in the game the guest was playing');
+      const list = ok(await api(bob, 'GET', '/games'), 'bob\'s games').games;
+      expect(list.length === 1 && list[0].id === game.id, 'which is in his list');
+    } finally {
+      await kempoDb.delete(schema.groupPermission).where(eq(schema.groupPermission.groupName, 'system:Guests')).catch(() => {});
+    }
+    pass('guest');
   },
 
   'a server that restarts loses only what was never saved, and connections carry on by themselves': async ({ pass }) => {

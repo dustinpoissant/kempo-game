@@ -1,7 +1,8 @@
 import ShadowComponent from '/kempo-ui/components/ShadowComponent.js';
 import '/kempo-ui/components/Icon.js';
 import { html } from '/kempo-ui/lit-all.min.js';
-import { listGames, listTypes, createGame, invitePlayer, acceptInvite, declineInvite, leaveGame, deleteGame } from '/game/sdk.js';
+import { listGames, listTypes, createGame, invitePlayer, acceptInvite, joinByCode, declineInvite, leaveGame, deleteGame } from '/game/sdk.js';
+import { scanCode, codeFrom } from '/game/components/ScanCode.js';
 
 /*
   My games and my invitations, as one element, so a game extension does not have to build a lobby.
@@ -17,6 +18,8 @@ import { listGames, listTypes, createGame, invitePlayer, acceptInvite, declineIn
 export default class GameLobby extends ShadowComponent {
   static properties = {
     type: { type: String },
+    hideCreate: { type: Boolean, attribute: 'hide-create' },
+    hideJoin: { type: Boolean, attribute: 'hide-join' },
     games: { state: true },
     types: { state: true },
     loading: { state: true },
@@ -29,6 +32,8 @@ export default class GameLobby extends ShadowComponent {
   constructor(){
     super();
     this.type = '';
+    this.hideCreate = false;
+    this.hideJoin = false;
     this.games = [];
     this.types = [];
     this.loading = true;
@@ -98,6 +103,28 @@ export default class GameLobby extends ShadowComponent {
     await this.refresh();
   };
 
+  join = async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const [error, data] = await joinByCode(form.elements.code.value);
+    this.error = error ? error.msg : '';
+    this.note = error ? '' : (data.joined ? `You joined "${data.game.name}".` : `You are already in "${data.game.name}".`);
+    if(!error){
+      form.reset();
+      this.dispatchEvent(new CustomEvent('joined', { detail: { game: data.game }, bubbles: true, composed: true }));
+    }
+    await this.refresh();
+  };
+
+  /* Scans a game's QR code, then joins with the code it holds, exactly as if it had been typed in the box */
+  scanAndJoin = async (event) => {
+    const form = event.target.closest('form');
+    const text = await scanCode();
+    if(!text) return;
+    form.elements.code.value = codeFrom(text);
+    form.requestSubmit();
+  };
+
   invite = gameId => async (event) => {
     event.preventDefault();
     const email = event.target.elements.email.value;
@@ -121,7 +148,8 @@ export default class GameLobby extends ShadowComponent {
     return html`
       ${this.error ? html`<p class="tc-danger" role="alert">${this.error}</p>` : ''}
       ${this.note ? html`<p class="tc-success">${this.note}</p>` : ''}
-      ${this.renderCreate()}
+      ${this.hideCreate ? '' : this.renderCreate()}
+      ${this.hideJoin ? '' : this.renderJoin()}
       ${invitations.length ? this.renderInvitations(invitations) : ''}
       ${this.renderGames(mine)}
     `;
@@ -144,6 +172,19 @@ export default class GameLobby extends ShadowComponent {
           <input type="text" name="name" required maxlength="120" placeholder="My game" />
         </label>
         <button class="btn primary" type="submit"><k-icon name="add"></k-icon> New game</button>
+      </form>
+    `;
+  }
+
+  renderJoin(){
+    return html`
+      <form class="d-f mb" style="gap: var(--spacer_h); align-items: end;" @submit=${this.join}>
+        <label class="flex">
+          Game code
+          <input type="text" name="code" required maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7MQ4D" />
+        </label>
+        <button class="btn" type="submit"><k-icon name="group"></k-icon> Join with a code</button>
+        <button class="btn" type="button" @click=${this.scanAndJoin}><k-icon src="/game/icons/barcode_scanner.svg"></k-icon> Scan a code</button>
       </form>
     `;
   }
@@ -179,6 +220,8 @@ export default class GameLobby extends ShadowComponent {
     const owner = game.membership.role === 'owner';
     const playUrl = type?.playUrl ? type.playUrl.replace('{id}', encodeURIComponent(game.id)) : null;
     const confirming = this.confirming === game.id;
+    // A full game takes no more players, so it offers no invitation and no code: nothing to share
+    const full = type ? game.seatsTaken >= type.maxPlayers : false;
 
     return html`
       <li class="mb">
@@ -186,9 +229,10 @@ export default class GameLobby extends ShadowComponent {
           <span class="flex">
             <strong>${game.name}</strong>
             <span class="tc-muted small">${type?.label || game.type} · ${game.playerCount}${type ? ` of ${type.maxPlayers}` : ''} players${owner ? ' · you own this' : ''}${game.live ? ' · running' : ''}</span>
+            ${game.code && !full ? html`<span class="small">Code <strong>${game.code}</strong></span>` : ''}
           </span>
           ${playUrl ? html`<a class="btn primary" href=${playUrl}>Play</a>` : ''}
-          ${owner ? html`<button class="btn" @click=${() => { this.inviting = this.inviting === game.id ? null : game.id; }}><k-icon name="person_add"></k-icon> Invite</button>` : ''}
+          ${owner && !full ? html`<button class="btn" @click=${() => { this.inviting = this.inviting === game.id ? null : game.id; }}><k-icon name="person_add"></k-icon> Invite</button>` : ''}
           ${confirming ? html`
             <span>${owner ? 'Delete this game for everyone?' : 'Leave this game?'}</span>
             <button class="btn danger" @click=${this.act(() => (owner ? deleteGame(game.id) : leaveGame(game.id)), owner ? 'Game deleted.' : 'You left the game.')}>Yes</button>
@@ -199,7 +243,7 @@ export default class GameLobby extends ShadowComponent {
             </button>
           `}
         </div>
-        ${this.inviting === game.id ? html`
+        ${this.inviting === game.id && !full ? html`
           <form class="d-f mt" style="gap: var(--spacer_h);" @submit=${this.invite(game.id)}>
             <input class="flex" type="email" name="email" required placeholder="their email address" />
             <button class="btn primary" type="submit">Send invitation</button>

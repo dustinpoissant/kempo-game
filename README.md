@@ -2,8 +2,9 @@
 
 A generic multiplayer game layer for [kempo](https://github.com/dustinpoissant/kempo). It is **not a game**. It has no rules, no board and no map. It gives a game, which is its own kempo (CMS) extension, the parts every multiplayer game needs, so the game is only its rules and its screen.
 
-- **Games with players.** A game is a saved record with a name, a type, an owner, settings and state. It can have one player or many; the owner invites people, who accept or decline.
+- **Games with players.** A game is a saved record with a name, a type, an owner, settings and state. It can have one player or many; the owner invites people, who accept or decline, or shares the game's **code** and anyone who has it can join.
 - **Two kinds of data, kept apart on purpose.** `state` is what gets saved. `live` is what changes many times a second, such as positions, and is **never written to the database** on its own.
+- **Guests can play.** A visitor who has not logged in plays as a kempo guest, with no account. Their games become their account's when they log in. See [Guests](#guests).
 - **Live sync.** Every player's browser holds the same `state`, `live` data and roster as the server, through one realtime channel per running game.
 - **Saving.** On a timer (30 seconds by default, only when something changed), on request, and when the last player leaves.
 - **A backend SDK, hooks and a frontend SDK**, plus a lobby element and an admin page.
@@ -14,6 +15,7 @@ It is built on kempo's realtime layer (kempo 4.4 or later) and needs nothing els
 
 - [How it fits together](#how-it-fits-together)
 - [Install](#install)
+- [Guests](#guests)
 - [Writing a game](#writing-a-game)
 - [The frontend](#the-frontend)
 - [Server SDK](#server-sdk)
@@ -57,7 +59,31 @@ npm install kempo-game
 
 Then install it from **Admin, then Extensions**. It creates two tables (`kempoGame`, `kempoGamePlayer`), two permissions, two groups and five settings.
 
-Nobody can play until they hold `game:play`, which the **kempo-game:player** group grants. Add the people who should be able to play to it (or grant the permission from another group, which is how a paid tier would eventually work).
+Nobody can play until they hold `game:play` (a guest holds it through `system:Guests`, see [Guests](#guests)), which the **kempo-game:player** group grants. Add the people who should be able to play to it (or grant the permission from another group, which is how a paid tier would eventually work).
+
+## Guests
+
+A visitor with no account can create a game, join one with its code and play, as a kempo [guest session](https://github.com/dustinpoissant/kempo/blob/master/docs/guests.md). **It is off until the site allows it**: a guest may play only if the `system:Guests` group holds `game:play` (Admin, Accounts, Groups, `system:Guests`), so a site that does not want guests has none. A restricted guest never plays.
+
+```javascript
+// a guest and a user are the same to your rules and your screen
+game.players[game.userId]   // { name: 'Zed', role: 'owner', online: true }
+```
+
+- **A guest's id is public, their token is not.** Everywhere a player has an id (`session.players`, `player.id` in your rules, `userId` in a hook, the roster) a guest's is `guestPublicId(token)`, a one-way hash that starts `guest:`, never a uuid. The guest's own token stays in their cookie and in one column the server keeps, and is in no reply, roster or event.
+- **Nicknames.** Anyone who may play, a user or a guest, sets what they are called with `setNickname` (`POST /game/api/nickname`, or `setNickname(nickname)` in the browser SDK). It is up to 30 characters, not unique, the same in every game, and blank clears it. With none, a user is called by their account's name and a guest "Guest" and four characters of their id, so two guests are never alike. A guest's nickname comes to their account when they log in, unless the account already has one.
+- **Where they can go.** A guest can create games, join with a code, play and leave. They cannot be invited (an invitation needs an email) and cannot be an administrator, but can own a game and invite an account to it.
+- **Logging in keeps the games.** When a guest logs in or registers, kempo merges them into the account (`guest:merged`). Each game they owned or were in becomes the account's; if the account was already in a game, the two places become one, and the owner stays the owner. A running game is told to read its players again, and the guest's connection is closed, so the browser opens the game again as the account.
+- **An idle guest is cleaned up** (`guest:expired`): their places go. A game they owned goes to the player who has been in it longest, and is deleted only when nobody else is in it.
+- **`GET /game/api/me`** says who is asking: `{ id, name, guest, canPlay }`, so a screen can ask a guest for a name and offer them a login.
+
+### QR codes
+
+A player who has joined a game can show its QR code, and a friend scans it to open the type's `joinUrl` with the code already in it. `GET /game/api/games/:id/qr` returns it as an SVG (drawn on the server with bwip-js), and only someone who has joined the game gets one, since the code lets a stranger in. The link is built from the request's own host, so it also works behind a proxy that sets `X-Forwarded-Proto`.
+
+`/game/components/ScanCode.js` is the other way round: `scanCode()` opens a dialog with the camera and resolves to what the code said, and `codeFrom(text)` takes the game code out of a join link (or returns the text when it is a code typed out). It uses the browser's `BarcodeDetector` where there is one, and otherwise the bundled ZXing in `/game/vendor/`, so no CDN is loaded. The lobby's join box has a **Scan a code** button that joins as soon as a code is read.
+
+Guests reach the live channel through kempo's realtime layer, which needs kempo 4.19 or later.
 
 ## Writing a game
 
@@ -97,6 +123,7 @@ kempo stores that config when the extension is installed, so kempo-game reads it
 | `allowPlayerSave` | false | Let any player save, not only the owner |
 | `defaultSettings` | `{}` | Settings a new game starts with |
 | `playUrl` | none | Where the lobby's Play button goes; `{id}` is the game's id |
+| `joinUrl` | none | The page a friend opens to join with the code, such as `"/my-game/?code={code}"`. It is what the game's QR code links to, and without it there is no QR code |
 
 ### The rules module
 
@@ -188,7 +215,20 @@ A connection (`GameConnection`) holds `state`, `live`, `players`, `info` and `us
 
 It keeps itself in step. A snapshot is fetched on connect and after every reconnect. Each patch carries a version: the next is applied, one already seen is ignored, and a gap (a patch was skipped for a client that was behind) triggers a fresh snapshot rather than a guess. If the server restarted, the game is opened again by itself and play resumes.
 
-The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
+The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `joinByCode(code)`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
+
+### Game codes
+
+Every game has a `code`: six letters and numbers (`K7MQ4D`) from an alphabet with nothing that looks like something else, so it is easy to read out. It is on the game wherever the game is returned to someone in it (`game.code`), and a player shares it however they like: in a message, on a screen, in a link of the game's own.
+
+```javascript
+const [error, { game, joined }] = await joinByCode('k7m-q4d');   // case, spaces and dashes do not matter
+if(!error) location.href = `/my-game/play?game=${game.id}`;
+```
+
+Joining with a code needs no invitation, only room. It seats the player straight away (a player who was invited, or who declined, is seated too), runs the same `game:before_join` guard as accepting an invitation, and answers `409` when the game is full, `404` when no game has the code and `400` when what was typed cannot be a code. Someone already in the game gets `joined: false` and the game back, so a code or a link can be used twice. The last seat is taken under a lock, so two people arriving together cannot both get it. `POST /game/api/join` with `{ code }` is the same call over HTTP.
+
+A code is not a password. It is only a way in for someone who has it, to a game that has room, and the game's rules still decide what they may do there. Sites updating from before codes get one for every existing game when the extension updates.
 
 ### The lobby
 
@@ -197,7 +237,9 @@ The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGa
 <k-game-lobby></k-game-lobby>            <!-- or type="my-ext:my-game" to offer one game -->
 ```
 
-My games and invitations, a form to start a new game, inviting by email, accepting and declining, leaving and deleting. **Play** goes to the type's `playUrl`. `/game/` is a page with just the lobby in it.
+My games and invitations, a form to start a new game, a box to join with a game code (each game shows its own code), inviting by email, accepting and declining, leaving and deleting. **Play** goes to the type's `playUrl`. `/game/` is a page with just the lobby in it.
+
+`hide-create` and `hide-join` leave out the new game form and the join-with-a-code box, for a page that has its own and only wants the list. A `created` event (with `detail.game`) fires when the lobby makes a game, and `joined` when it joins one with a code.
 
 ## Server SDK
 
@@ -209,7 +251,7 @@ Everything returns `[error, data]`. These are the *data* operations: the routes 
 
 | Function | |
 |---|---|
-| `createGame({ ownerId, type, name, settings })` | The creator is the joined owner. Settings are merged over the type's defaults |
+| `createGame({ ownerId, type, name, settings, guestSessionId })` | The creator is the joined owner. Settings are merged over the type's defaults. A guest owner is their public id with `guestSessionId` their token, which has to match and belong to a guest that exists |
 | `getGame({ gameId })` | `{ game (with state), players, live }` |
 | `listGames({ userId })` | Games and invitations for one user |
 | `listAllGames({ limit, offset })` | Every game |
@@ -217,6 +259,7 @@ Everything returns `[error, data]`. These are the *data* operations: the routes 
 | `deleteGame({ gameId, actorId })` | Ends the game for everyone in it |
 | `invitePlayer({ gameId, userId \| email, invitedBy })` | Fails when the game is full, counting invitations |
 | `acceptInvite`, `declineInvite`, `leaveGame` | `({ gameId, userId })` |
+| `joinByCode({ code, userId, guestSessionId })` | Seats the user in the game with that code, if it has room. Returns `{ game, player, joined }`. For a guest pass their public id as `userId` and their token as `guestSessionId` |
 | `removePlayer({ gameId, userId, actorId })` | The owner removes anyone but themselves; a player only themselves |
 | `transferOwnership({ gameId, toUserId, actorId })` | To a player who has joined |
 | `joinGame({ gameId, userId })` | Makes the game live and returns its `channel` |
@@ -236,13 +279,13 @@ Other extensions react to games through kempo's hooks. Hooks are for **lifecycle
 | `game:created` | `{ gameId, type, ownerId }` | |
 | `game:deleted` | `{ gameId, type, ownerId }` | |
 | `game:player_invited` | `{ gameId, type, userId, invitedBy }` | |
-| `game:player_joined` | `{ gameId, type, userId }` | |
+| `game:player_joined` | `{ gameId, type, userId }` | Accepting an invitation, or joining with a code |
 | `game:player_left` | `{ gameId, type, userId, reason }` | `reason` is `left`, `removed` or `absent` |
 | `game:ownership_changed` | `{ gameId, type, from, to }` | |
 | `game:started` | `{ gameId, type }` | The game went live on this process |
 | `game:ended` | `{ gameId, type, reason }` | `idle`, `deleted`, `shutdown`, `stale`, `error` or `ended` |
 | `game:saved` | `{ gameId, type, version, reason }` | `autosave`, `requested`, `manual` or `end` |
-| `game:before_join` | `{ gameId, type, userId, stage }` | **Guard.** `stage` is `accept` or `play` |
+| `game:before_join` | `{ gameId, type, userId, stage }` | **Guard.** `stage` is `accept` (also used for joining with a code) or `play` |
 | `game:before_save` | `{ gameId, type, reason, actorId }` | **Guard** |
 
 A guard refuses by throwing `{ code, msg }`, and the player receives that code and message. Anything else it throws, or a database that cannot be reached, refuses with a generic `403` and logs the cause, so a broken guard fails closed and never leaks why.
@@ -264,7 +307,7 @@ A crash loses up to one autosave interval of `state`, and all of `live` unless y
 
 | Permission | |
 |---|---|
-| `game:play` | Create games, accept invitations, play. Granted by **kempo-game:player** |
+| `game:play` | Create games, accept invitations, play. Granted by **kempo-game:player**, or to guests by giving it to the `system:Guests` group |
 | `game:admin` | See every game and delete any. Granted by **kempo-game:administrator**, with `game:play` |
 
 Reaching the admin page also needs the site's own admin access. Membership of a particular game is checked on every join, subscribe and input.

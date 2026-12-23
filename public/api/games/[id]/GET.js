@@ -15,7 +15,7 @@ export default async (request, response) => {
   if(getError) return send(response, [getError, null]);
 
   const mine = data.players.find(player => player.userId === session.user.id && (player.status === 'joined' || player.status === 'invited'));
-  if(!mine && !await hasPermission(session.token, 'game:admin')){
+  if(!mine && !await hasPermission(session, 'game:admin')){
     return send(response, [{ code: 404, msg: 'Game not found' }, null]);
   }
 
