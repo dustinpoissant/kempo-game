@@ -37,6 +37,9 @@ export default async () => {
   const columns = new Set((await db.execute(sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'kempoGame'`)).map(row => row.column_name));
   if(!columns.has('code')) await db.execute(sql`ALTER TABLE "kempoGame" ADD COLUMN IF NOT EXISTS "code" text`);
 
+  // Ended games, added in 0.5.0
+  if(!columns.has('endedAt')) await db.execute(sql`ALTER TABLE "kempoGame" ADD COLUMN IF NOT EXISTS "endedAt" timestamp`);
+
   if(!(await present('kempoGame')).has('kempoGameCode')){
     await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS "kempoGameCode" ON "kempoGame" ("code")`);
   }

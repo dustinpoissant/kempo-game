@@ -34,6 +34,11 @@ export const kempoGame = pgTable('kempoGame', {
   createdAt: timestamp('createdAt').notNull(),
   updatedAt: timestamp('updatedAt').notNull(),
   savedAt: timestamp('savedAt'),                      // null until the first save
+  /*
+    Set when the owner ends the game (`endGame`). An ended game is kept, with its players and its last saved state, so it can be shown
+    as history, but it is no longer a game anyone can join, open or be invited to, and it is left out of `listGames`.
+  */
+  endedAt: timestamp('endedAt'),
 }, table => [
   // Postgres lets many rows hold NULL in a unique index, so games from before codes existed do not collide.
   uniqueIndex('kempoGameCode').on(table.code),

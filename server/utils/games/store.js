@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, sql, asc, desc } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, asc, desc } from 'drizzle-orm';
 import { db } from 'kempo/server/sdk.js';
 import { kempoGame, kempoGamePlayer } from '../../db/schema.js';
 import { newCode, codeLengthForAttempt, MAX_CODE_ATTEMPTS } from './code.js';
@@ -45,12 +45,12 @@ export const findPlayer = async (gameId, userId) => {
   Every game a user is in, or has been invited to, with their own membership beside it. A game whose
   invitation was declined is left out: it is no longer anything to do with them.
 */
-export const findGamesForUser = async (userId) => {
+export const findGamesForUser = async (userId, { includeEnded = false } = {}) => {
   const rows = await db
     .select({ game: kempoGame, membership: kempoGamePlayer })
     .from(kempoGamePlayer)
     .innerJoin(kempoGame, eq(kempoGame.id, kempoGamePlayer.gameId))
-    .where(and(eq(kempoGamePlayer.userId, userId), inArray(kempoGamePlayer.status, ['invited', 'joined'])))
+    .where(and(eq(kempoGamePlayer.userId, userId), inArray(kempoGamePlayer.status, ['invited', 'joined']), includeEnded ? undefined : isNull(kempoGame.endedAt)))
     .orderBy(desc(kempoGame.updatedAt));
   return rows;
 };

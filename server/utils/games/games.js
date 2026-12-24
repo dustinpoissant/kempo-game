@@ -64,6 +64,7 @@ const summary = row => ({
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
   savedAt: row.savedAt,
+  endedAt: row.endedAt || null,
 });
 
 const playerShape = (row, names) => ({
@@ -160,11 +161,12 @@ export const getGame = async ({ gameId } = {}) => {
   return [null, { game: { ...summary(row), state: row.state }, players: await playersOf(gameId), live: Boolean(getManager().get(gameId)) }];
 };
 
-export const listGames = async ({ userId } = {}) => {
+/* `includeEnded` adds the games their owner ended (each has `endedAt`), which are otherwise left out: a person's history */
+export const listGames = async ({ userId, includeEnded = false } = {}) => {
   if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
 
   const manager = getManager();
-  const rows = await findGamesForUser(userId);
+  const rows = await findGamesForUser(userId, { includeEnded });
   const games = [];
   for(const { game, membership } of rows){
     const players = await findPlayers(game.id);
@@ -219,6 +221,25 @@ export const updateGameDetails = async ({ gameId, actorId, name, settings } = {}
   return [null, { game: summary(updated) }];
 };
 
+/*
+  The owner ends a game. It is not deleted: the row, its players and its last saved state stay (so it can be shown as history), but it
+  is no longer joinable, openable or inviteable (410 "This game has ended"), it is left out of `listGames`, and it is stopped if it is
+  running, which closes every connection to it. The end is marked before the game is stopped so that a client reconnecting a moment
+  later is refused instead of waking it up again. Ending an ended game changes nothing.
+*/
+export const endGame = async ({ gameId, actorId } = {}) => {
+  const row = await findGame(gameId);
+  if(!row) return [{ code: 404, msg: 'Game not found' }, null];
+  if(actorId && actorId !== row.ownerId) return [{ code: 403, msg: 'Only the owner can end a game' }, null];
+  if(row.endedAt) return [null, { game: summary(row) }];
+
+  const updated = await updateGame(gameId, { endedAt: new Date() });
+  const live = getManager().get(gameId);
+  if(live) await getManager().end(live, { reason: 'owner_ended', save: true });
+  await notify('game:ended_by_owner', { gameId, type: row.type, ownerId: row.ownerId });
+  return [null, { game: summary(updated) }];
+};
+
 export const deleteGame = async ({ gameId, actorId } = {}) => {
   const row = await findGame(gameId);
   if(!row) return [{ code: 404, msg: 'Game not found' }, null];
@@ -253,6 +274,7 @@ export const invitePlayer = async ({ gameId, userId, email, invitedBy } = {}) =>
     if(error) return [error.code === 404 ? { code: 404, msg: 'User not found' } : error, null];
   }
 
+  if(row.endedAt) return [{ code: 410, msg: 'This game has ended' }, null];
   const definition = await getType(row.type);
   if(!definition) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];
 
@@ -276,6 +298,7 @@ export const invitePlayer = async ({ gameId, userId, email, invitedBy } = {}) =>
 export const acceptInvite = async ({ gameId, userId } = {}) => {
   const row = await findGame(gameId);
   if(!row) return [{ code: 404, msg: 'Game not found' }, null];
+  if(row.endedAt) return [{ code: 410, msg: 'This game has ended' }, null];
 
   const membership = await findPlayer(gameId, userId);
   if(!membership || membership.status === 'declined') return [{ code: 404, msg: 'You have not been invited to this game' }, null];
@@ -311,6 +334,7 @@ export const joinByCode = async ({ code, userId, guestSessionId, observe = false
 
   const row = await findGameByCode(normalised);
   if(!row) return [{ code: 404, msg: 'No game has that code' }, null];
+  if(row.endedAt) return [{ code: 410, msg: 'This game has ended' }, null];
 
   const [guestError, guest] = await resolveGuest({ userId, guestSessionId });
   if(guestError) return [guestError, null];

@@ -20,6 +20,7 @@ export {
   listAllGames,
   updateGameDetails,
   deleteGame,
+  endGame,
   invitePlayer,
   acceptInvite,
   joinByCode,

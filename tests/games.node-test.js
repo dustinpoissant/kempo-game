@@ -4,7 +4,7 @@ import {
   expect, FIXTURE, db, kempoGame, kempoGamePlayer,
 } from './helpers/harness.js';
 import {
-  createGame, getGame, listGames, updateGameDetails, deleteGame, invitePlayer, acceptInvite, declineInvite,
+  createGame, getGame, listGames, updateGameDetails, deleteGame, endGame, joinGame, invitePlayer, acceptInvite, declineInvite,
   removePlayer, leaveGame, transferOwnership, listTypes, getType, joinByCode,
 } from '../sdk.js';
 import { normaliseCode, newCode, codeLengthForAttempt, CODE_ALPHABET, MIN_CODE_LENGTH, MAX_CODE_LENGTH, TRIES_PER_LENGTH, MAX_CODE_ATTEMPTS } from '../server/utils/games/code.js';
@@ -244,6 +244,50 @@ const suite = () => ({
     refused(await listGames({}), 400, 'no user');
     expect(annsGame.id !== bobsGame.id, 'distinct');
     pass('listing');
+  },
+
+  'ending a game keeps it as history, closes it to everyone, stops it if it is running, and only the owner may': async ({ pass }) => {
+    await purgeData();
+    const ann = await makeUser('ann');
+    const bob = await makeUser('bob');
+    const cat = await makeUser('cat');
+    const { game } = ok(await createGame({ ownerId: ann.id, type: TURNS, name: 'Over' }), 'creating');
+    ok(await invitePlayer({ gameId: game.id, userId: bob.id, invitedBy: ann.id }), 'inviting bob');
+    ok(await acceptInvite({ gameId: game.id, userId: bob.id }), 'bob accepting');
+    ok(await invitePlayer({ gameId: game.id, userId: cat.id, invitedBy: ann.id }), 'inviting cat');
+    expect(game.endedAt === null, 'a new game has not ended');
+
+    // running: ann opens it, so there is a live session to stop
+    ok(await joinGame({ gameId: game.id, userId: ann.id }), 'opening it');
+    expect(ok(await getGame({ gameId: game.id }), 'reading').live === true, 'it is running');
+
+    refused(await endGame({ gameId: game.id, actorId: bob.id }), 403, 'a player ending it');
+    refused(await endGame({ gameId: 'nope', actorId: ann.id }), 404, 'a game that does not exist');
+    expect(ok(await getGame({ gameId: game.id }), 'reading').game.endedAt === null, 'the refused attempts ended nothing');
+
+    const ended = ok(await endGame({ gameId: game.id, actorId: ann.id }), 'the owner ending it').game;
+    expect(ended.endedAt instanceof Date || typeof ended.endedAt === 'string', 'it is marked ended');
+    const again = ok(await endGame({ gameId: game.id, actorId: ann.id }), 'ending it again').game;
+    expect(String(again.endedAt) === String(ended.endedAt), 'ending it twice changes nothing');
+
+    // kept, and stopped
+    const kept = ok(await getGame({ gameId: game.id }), 'reading it afterwards');
+    expect(kept.live === false && kept.players.length === 3 && kept.game.endedAt, 'it is kept with its players, and is no longer running');
+    expect((await db.select().from(kempoGame).where(eq(kempoGame.id, game.id))).length === 1, 'the row is still there');
+
+    // closed to everyone
+    refused(await joinGame({ gameId: game.id, userId: ann.id }), 410, 'opening it again');
+    refused(await joinGame({ gameId: game.id, userId: bob.id }), 410, 'a player opening it');
+    refused(await joinByCode({ code: game.code, userId: cat.id }), 410, 'joining it with its code');
+    refused(await acceptInvite({ gameId: game.id, userId: cat.id }), 410, 'accepting an invitation to it');
+    refused(await invitePlayer({ gameId: game.id, userId: cat.id, invitedBy: ann.id }), 410, 'inviting someone to it');
+
+    // out of the lists, but there for history
+    expect(ok(await listGames({ userId: ann.id }), 'ann\'s games').games.length === 0, 'it is not in her games');
+    expect(ok(await listGames({ userId: cat.id }), 'cat\'s games').games.length === 0, 'nor in the invitation of someone it was offered to');
+    const history = ok(await listGames({ userId: bob.id, includeEnded: true }), 'bob\'s history').games;
+    expect(history.length === 1 && history[0].endedAt, 'it is in the history when asked for');
+    pass('end');
   },
 
   'deleting a game removes it and everyone\'s place in it, and only the owner may': async ({ pass }) => {

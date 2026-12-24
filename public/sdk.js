@@ -55,7 +55,8 @@ const realtime = () => {
 */
 
 export const listTypes = () => request('/types');
-export const listGames = () => request('/games');
+/* `{ ended: true }` adds the games their owner ended, which are left out otherwise */
+export const listGames = ({ ended = false } = {}) => request(ended ? '/games?ended=1' : '/games');
 export const getGame = gameId => request(`/games/${enc(gameId)}`);
 export const createGame = ({ type, name, settings }) => request('/games', json('POST', { type, name, settings }));
 /*
@@ -66,6 +67,8 @@ export const createGame = ({ type, name, settings }) => request('/games', json('
 export const whoAmI = () => request('/me');
 export const updateGame = (gameId, { name, settings }) => request(`/games/${enc(gameId)}`, json('PATCH', { name, settings }));
 export const deleteGame = gameId => request(`/games/${enc(gameId)}`, { method: 'DELETE' });
+/* The owner ends the game: it is kept, as history, and nobody can join or open it any more. Everyone in it is disconnected. */
+export const endGame = gameId => request(`/games/${enc(gameId)}/end`, json('POST'));
 
 export const invitePlayer = (gameId, { userId, email }) => request(`/games/${enc(gameId)}/invites`, json('POST', { userId, email }));
 export const acceptInvite = gameId => request(`/games/${enc(gameId)}/accept`, json('POST'));

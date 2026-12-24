@@ -86,6 +86,7 @@ export default class Manager {
   #start = async (gameId) => {
     const row = await findGame(gameId);
     if(!row) return [{ code: 404, msg: 'Game not found' }, null];
+    if(row.endedAt) return [{ code: 410, msg: 'This game has ended' }, null];
 
     const type = await getType(row.type);
     if(!type) return [{ code: 409, msg: `This game's type "${row.type}" is not installed or is disabled` }, null];

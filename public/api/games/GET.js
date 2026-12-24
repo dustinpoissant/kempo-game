@@ -9,5 +9,5 @@ import { send } from '../../../server/utils/http.js';
 export default async (request, response) => {
   const [error, session] = await requirePlayer(request);
   if(error) return send(response, [error, null]);
-  send(response, await listGames({ userId: session.user.id }));
+  send(response, await listGames({ userId: session.user.id, includeEnded: ['1', 'true'].includes(String(request.query?.ended)) }));
 };

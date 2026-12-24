@@ -306,9 +306,20 @@ A connection (`GameConnection`) holds `state`, `live`, `players`, `private`, `in
 
 It keeps itself in step. A snapshot is fetched on connect and after every reconnect. Each patch carries a version: the next is applied, one already seen is ignored, and a gap (a patch was skipped for a client that was behind) triggers a fresh snapshot rather than a guess. The same holds for `private` with `pv`: its patches arrive as direct messages to this player's connections, and a private patch that comes on the shared channel is not believed. If the server restarted, the game is opened again by itself and play resumes.
 
-The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `joinByCode(code, { observe })`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
+The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGame`, `deleteGame`, `endGame`, `invitePlayer(gameId, { email })`, `acceptInvite`, `joinByCode(code, { observe })`, `declineInvite`, `leaveGame`, `removePlayer`, `transferOwnership` and, for administrators, `listAllGames`.
 
 ### Game codes
+
+## Ended games
+
+`endGame({ gameId, actorId })` (server SDK), `endGame(gameId)` (browser SDK) and `POST /game/api/games/:id/end` let the owner (or a `game:admin`) end a game. It is not deleted: the row, its players and the state it was last saved in stay, so a site can show it as history (`game.endedAt` is set). But it is closed:
+
+- a running game is saved one last time and stopped, which closes every connection to it; a client that reconnects is answered `410` "This game has ended" and `GameConnection` emits `closed` with `{ reason: 'ended' }`;
+- `joinByCode`, `joinGame`, `acceptInvite` and `invitePlayer` answer `410`;
+- `listGames` leaves it out. `listGames({ includeEnded: true })` (`listGames({ ended: true })` in the browser) includes it, with `endedAt`;
+- `getGame` still returns it, with its state.
+
+Ending an ended game changes nothing. The `game:ended_by_owner` hook runs once, after it is marked. (`game:ended` is something else: a running game being stopped, for any reason.)
 
 Every game has a `code`: four letters and numbers (`K7MQ`) from an alphabet with nothing that looks like something else, so it is short and easy to read out and type. Four characters are about 920,000 codes. When a new game keeps meeting codes that are taken (20 tries in a row) its code is one character longer, up to ten, and codes of different lengths live side by side (`K7MQ` and `K7MQ4` are different codes). A code is accepted at any length from four to ten, in any case, with spaces or dashes. It is on the game wherever the game is returned to someone in it (`game.code`), and a player shares it however they like: in a message, on a screen, in a link of the game's own.
 
@@ -349,7 +360,8 @@ Everything returns `[error, data]`. These are the *data* operations: the routes 
 | `listGames({ userId })` | Games and invitations for one user |
 | `listAllGames({ limit, offset })` | Every game |
 | `updateGameDetails({ gameId, actorId, name, settings })` | Owner only when `actorId` is given |
-| `deleteGame({ gameId, actorId })` | Ends the game for everyone in it |
+| `deleteGame({ gameId, actorId })` | Deletes the game and everyone's place in it |
+| `endGame({ gameId, actorId })` | The owner ends the game: it is kept (with its players and last saved state) as history but is closed to everyone, see Ended games |
 | `invitePlayer({ gameId, userId \| email, invitedBy })` | Fails when the game is full, counting invitations |
 | `acceptInvite`, `declineInvite`, `leaveGame` | `({ gameId, userId })` |
 | `joinByCode({ code, userId, guestSessionId, observe })` | Seats the user in the game with that code, if it has room, or with `observe: true` makes them an observer (no seat). Returns `{ game, player, joined }`. For a guest pass their public id as `userId` and their token as `guestSessionId` |
@@ -371,6 +383,7 @@ Other extensions react to games through kempo's hooks. Hooks are for **lifecycle
 |---|---|---|
 | `game:created` | `{ gameId, type, ownerId }` | |
 | `game:deleted` | `{ gameId, type, ownerId }` | |
+| `game:ended_by_owner` | `{ gameId, type, ownerId }` | |
 | `game:player_invited` | `{ gameId, type, userId, invitedBy }` | |
 | `game:player_joined` | `{ gameId, type, userId }` | Accepting an invitation, or joining with a code. Never for an observer |
 | `game:player_left` | `{ gameId, type, userId, reason }` | `reason` is `left`, `removed` or `absent`. Never for an observer |

@@ -4,6 +4,10 @@ All notable changes to `kempo-game` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Ended games.** `endGame({ gameId, actorId })`, `endGame(gameId)` in the browser and `POST /game/api/games/:id/end`: the owner ends a game, which is kept (new column `kempoGame.endedAt`, added by install/update) as history but closed to everyone (`410`), stopped if it is running, and left out of `listGames` unless `includeEnded` (`{ ended: true }` in the browser) is given. New hook `game:ended_by_owner`.
+
 ### Changed
 
 - **Game codes are four characters, and grow only when they must.** A new game gets a four character code (about 920,000 of them); after 20 tries in a row that hit codes already taken it is given a five character one, and so on up to ten. A code is read at any length from four to ten, so the six character codes of existing games keep working. `newCode(length)`, `codeLengthForAttempt(attempt)`, `MIN_CODE_LENGTH`, `MAX_CODE_LENGTH`, `TRIES_PER_LENGTH` and `MAX_CODE_ATTEMPTS` replace `CODE_LENGTH` in `server/utils/games/code.js`.
