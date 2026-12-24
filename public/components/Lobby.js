@@ -181,7 +181,7 @@ export default class GameLobby extends ShadowComponent {
       <form class="d-f mb" style="gap: var(--spacer_h); align-items: end;" @submit=${this.join}>
         <label class="flex">
           Game code
-          <input type="text" name="code" required maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7MQ4D" />
+          <input type="text" name="code" required maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7MQ" />
         </label>
         <button class="btn" type="submit"><k-icon name="group"></k-icon> Join with a code</button>
         <button class="btn" type="button" @click=${this.scanAndJoin}><k-icon src="/game/icons/barcode_scanner.svg"></k-icon> Scan a code</button>

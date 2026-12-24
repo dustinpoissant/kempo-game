@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, eq, inArray, sql, asc, desc } from 'drizzle-orm';
 import { db } from 'kempo/server/sdk.js';
 import { kempoGame, kempoGamePlayer } from '../../db/schema.js';
-import { newCode } from './code.js';
+import { newCode, codeLengthForAttempt, MAX_CODE_ATTEMPTS } from './code.js';
 
 /*
   The rows, and nothing else: no permission decisions, no rules, no hooks. Everything above this file
@@ -75,7 +75,7 @@ export const insertGame = async ({ id = newId(), type, name, ownerId, settings, 
   for(let attempt = 0; ; attempt++){
     try {
       await db.transaction(async transaction => {
-        await transaction.insert(kempoGame).values({ id, type, name, code: newCode(), ownerId, settings, state, stateVersion: 0, createdAt: now, updatedAt: now });
+        await transaction.insert(kempoGame).values({ id, type, name, code: newCode(codeLengthForAttempt(attempt)), ownerId, settings, state, stateVersion: 0, createdAt: now, updatedAt: now });
         await transaction.insert(kempoGamePlayer).values({
           id: newId(), gameId: id, userId: ownerId, role: 'owner', status: 'joined',
           invitedBy: null, invitedAt: now, joinedAt: now, data: {},
@@ -84,7 +84,7 @@ export const insertGame = async ({ id = newId(), type, name, ownerId, settings, 
       });
       break;
     } catch(error) {
-      if(!isUniqueViolation(error) || attempt >= 9) throw error;
+      if(!isUniqueViolation(error) || attempt >= MAX_CODE_ATTEMPTS - 1) throw error;
     }
   }
   return findGame(id);

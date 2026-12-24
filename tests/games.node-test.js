@@ -7,7 +7,7 @@ import {
   createGame, getGame, listGames, updateGameDetails, deleteGame, invitePlayer, acceptInvite, declineInvite,
   removePlayer, leaveGame, transferOwnership, listTypes, getType, joinByCode,
 } from '../sdk.js';
-import { normaliseCode, CODE_ALPHABET, CODE_LENGTH } from '../server/utils/games/code.js';
+import { normaliseCode, newCode, codeLengthForAttempt, CODE_ALPHABET, MIN_CODE_LENGTH, MAX_CODE_LENGTH, TRIES_PER_LENGTH, MAX_CODE_ATTEMPTS } from '../server/utils/games/code.js';
 import { eq } from 'drizzle-orm';
 
 /*
@@ -301,7 +301,7 @@ const suite = () => ({
     const dan = await makeUser('dan');
 
     const { game } = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Codes' }), 'creating');
-    expect(typeof game.code === 'string' && game.code.length === CODE_LENGTH && [...game.code].every(char => CODE_ALPHABET.includes(char)), `a new game has a code made of the alphabet, got "${game.code}"`);
+    expect(typeof game.code === 'string' && game.code.length === 4 && [...game.code].every(char => CODE_ALPHABET.includes(char)), `a new game has a code made of the alphabet, got "${game.code}"`);
     const other = ok(await createGame({ ownerId: ann.id, type: RACE, name: 'Another' }), 'creating another');
     expect(other.game.code !== game.code, 'two games do not share a code');
     expect(ok(await getGame({ gameId: game.id }), 'reading').game.code === game.code, 'the code is saved with the game');
@@ -309,7 +309,15 @@ const suite = () => ({
 
     // How a code is read, so it can be typed any way a person would
     expect(normaliseCode(' k7m-q4d ') === 'K7MQ4D' && normaliseCode('k7mq4d') === 'K7MQ4D', 'case, spaces and dashes are ignored');
-    for(const bad of ['', 'ABC', 'ABCDEFG', 'ABC0EF', 'ABCOEF', 'ABC1EF', 'ABCIEF', null, undefined, 42, {}]) expect(normaliseCode(bad) === null, `${JSON.stringify(bad)} cannot be a code`);
+    for(const bad of ['', 'ABC', 'ABCDEFGHJKM', 'AB0E', 'ABOEF', 'AB1EF', 'ABIEF', 'ABLE', 'AB!D', null, undefined, 42, {}]) expect(normaliseCode(bad) === null, `${JSON.stringify(bad)} cannot be a code`);
+
+    // Four to ten characters, so a code from before they were four long still works
+    expect(normaliseCode('k7mq') === 'K7MQ' && normaliseCode('K7MQ4D') === 'K7MQ4D' && normaliseCode('k7mq4dxyz2') === 'K7MQ4DXYZ2', 'four, six and ten characters are all codes');
+    expect(MIN_CODE_LENGTH === 4 && MAX_CODE_LENGTH === 10, 'codes are four to ten characters');
+    expect(newCode().length === 4 && newCode(7).length === 7 && [...newCode(10)].every(char => CODE_ALPHABET.includes(char)), 'a code is four characters unless it is asked to be longer');
+    expect(codeLengthForAttempt(0) === 4 && codeLengthForAttempt(TRIES_PER_LENGTH - 1) === 4, 'the first tries are four characters long');
+    expect(codeLengthForAttempt(TRIES_PER_LENGTH) === 5 && codeLengthForAttempt(2 * TRIES_PER_LENGTH) === 6, 'a length is given up on after its tries, and the next one is a character longer');
+    expect(codeLengthForAttempt(MAX_CODE_ATTEMPTS - 1) === 10 && codeLengthForAttempt(MAX_CODE_ATTEMPTS + 500) === 10, 'never longer than ten');
 
     refused(await joinByCode({ code: 'nonsense', userId: bob.id }), 400, 'something that is not a code');
     refused(await joinByCode({ code: 'ZZZZZZ', userId: bob.id }), 404, 'a code no game has');

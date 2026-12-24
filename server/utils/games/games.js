@@ -307,7 +307,7 @@ export const acceptInvite = async ({ gameId, userId } = {}) => {
 export const joinByCode = async ({ code, userId, guestSessionId, observe = false } = {}) => {
   if(!userId) return [{ code: 400, msg: 'A user is required' }, null];
   const normalised = normaliseCode(code);
-  if(!normalised) return [{ code: 400, msg: 'That is not a game code. A code is six letters and numbers' }, null];
+  if(!normalised) return [{ code: 400, msg: 'That is not a game code. A code is four to ten letters and numbers' }, null];
 
   const row = await findGameByCode(normalised);
   if(!row) return [{ code: 404, msg: 'No game has that code' }, null];

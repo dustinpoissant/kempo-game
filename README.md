@@ -310,7 +310,7 @@ The other calls are `listTypes`, `listGames`, `getGame`, `createGame`, `updateGa
 
 ### Game codes
 
-Every game has a `code`: six letters and numbers (`K7MQ4D`) from an alphabet with nothing that looks like something else, so it is easy to read out. It is on the game wherever the game is returned to someone in it (`game.code`), and a player shares it however they like: in a message, on a screen, in a link of the game's own.
+Every game has a `code`: four letters and numbers (`K7MQ`) from an alphabet with nothing that looks like something else, so it is short and easy to read out and type. Four characters are about 920,000 codes. When a new game keeps meeting codes that are taken (20 tries in a row) its code is one character longer, up to ten, and codes of different lengths live side by side (`K7MQ` and `K7MQ4` are different codes). A code is accepted at any length from four to ten, in any case, with spaces or dashes. It is on the game wherever the game is returned to someone in it (`game.code`), and a player shares it however they like: in a message, on a screen, in a link of the game's own.
 
 ```javascript
 const [error, { game, joined }] = await joinByCode('k7m-q4d');   // case, spaces and dashes do not matter

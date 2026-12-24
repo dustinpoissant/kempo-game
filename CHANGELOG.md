@@ -4,6 +4,10 @@ All notable changes to `kempo-game` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Game codes are four characters, and grow only when they must.** A new game gets a four character code (about 920,000 of them); after 20 tries in a row that hit codes already taken it is given a five character one, and so on up to ten. A code is read at any length from four to ten, so the six character codes of existing games keep working. `newCode(length)`, `codeLengthForAttempt(attempt)`, `MIN_CODE_LENGTH`, `MAX_CODE_LENGTH`, `TRIES_PER_LENGTH` and `MAX_CODE_ATTEMPTS` replace `CODE_LENGTH` in `server/utils/games/code.js`.
+
 ### Added
 
 - **Private per-player data.** `session.player(id).data`, which was saved with the game and never synced, is now synced to its owner and to nobody else. A player's snapshot has `private` and `pv` (its version); changes are sent as `{ game, t: 'private', pv, changes }` directly to that player's connections on the game's channel (every open tab, found through the realtime hub so a tab that has only just subscribed is included), never published on the channel, and queued behind what is published so they arrive in the order they were made. A change to `data` alone makes the game dirty and is saved. In the browser, `game.private`, `game.pv` and `game.onPrivate(fn)`: a gap in `pv` fetches a snapshot, and every reconnect and restart restores the document. A player who leaves or is removed loses their data with their place.

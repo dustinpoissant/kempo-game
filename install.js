@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { db } from 'kempo/server/sdk.js';
-import { newCode } from './server/utils/games/code.js';
+import { newCode, codeLengthForAttempt, MAX_CODE_ATTEMPTS } from './server/utils/games/code.js';
 import moveNicknames from './server/install/nicknames.js';
 
 /*
@@ -44,9 +44,9 @@ export default async () => {
   // A game that was saved before codes existed gets one, so it can be joined the same way as any other.
   const missing = await db.execute(sql`SELECT "id" FROM "kempoGame" WHERE "code" IS NULL`);
   for(const { id } of missing){
-    for(let attempt = 0; attempt < 10; attempt++){
+    for(let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++){
       try {
-        await db.execute(sql`UPDATE "kempoGame" SET "code" = ${newCode()} WHERE "id" = ${id} AND "code" IS NULL`);
+        await db.execute(sql`UPDATE "kempoGame" SET "code" = ${newCode(codeLengthForAttempt(attempt))} WHERE "id" = ${id} AND "code" IS NULL`);
         break;
       } catch(error) {
         // Only a collision with another game's code is worth another try
